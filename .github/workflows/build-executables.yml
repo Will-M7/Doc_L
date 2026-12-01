@@ -8,7 +8,8 @@ on:
       tag:
         description: Nueva versión que coincide con pom.xml
         required: true
-        default: v1.1.0
+        type: string
+        default: v1.2.0
 
 permissions:
   contents: read
@@ -58,6 +59,11 @@ jobs:
       - name: Build installer and portable
         shell: cmd
         run: package-windows.cmd %APP_VERSION%
+      - name: Verify Windows installer
+        shell: pwsh
+        run: |
+          $installer = Get-Item "dist/EstudioDocumental-$env:APP_VERSION.exe" -ErrorAction Stop
+          if ($installer.Length -eq 0) { throw 'El instalador está vacío' }
       - name: Smoke test packaged Windows launcher
         shell: pwsh
         run: |
@@ -142,6 +148,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          # A manual dispatch must never attach new binaries to an older commit's tag.
+          tag_sha=$(git ls-remote origin "refs/tags/$RELEASE_TAG" | cut -f1)
+          if [ -n "$tag_sha" ]; then
+            git fetch origin "refs/tags/$RELEASE_TAG"
+            test "$(git rev-list -n 1 FETCH_HEAD)" = "$GITHUB_SHA"
+          fi
+          test -s "dist/EstudioDocumental-${RELEASE_TAG#v}.exe"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/*
           else

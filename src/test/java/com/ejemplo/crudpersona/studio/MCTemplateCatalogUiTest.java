@@ -63,7 +63,7 @@ class MCTemplateCatalogUiTest {
             Stage MCstage=new Stage();MCStudioWindow MCwindow=new MCStudioWindow(MCstage,MCstore);MCstage.setScene(MCscene(MCwindow));
             try{
                 MCinvoke(MCwindow,"MCshowGenerator");ComboBox<MCTemplateGroup> MCgroups=MCvalue(MCwindow,"MCgenerateGroup");ComboBox<MCTemplate> MCchoices=MCvalue(MCwindow,"MCgenerateTemplate");assertThat(MCgroups.getItems()).containsExactlyElementsOf(MCstore.MCgroups());assertThat(MCchoices.getItems()).extracting(MCTemplate::MCid).containsExactly(MCfirst.MCid());
-                MCchoices.getSelectionModel().selectFirst();MCinvoke(MCwindow,"MCbuildDynamicForm");Map<String,Control> MCfields=MCvalue(MCwindow,"MCinputs");assertThat(MCfields.keySet()).containsExactlyInAnyOrder("nombre","cliente_dni");MCwindow.MCroot().applyCss();MCwindow.MCroot().layout();assertThat(MCbuttonLabels((BorderPane)MCvalue(MCwindow,"MCgeneratorPage"))).contains("Consultar API","Abrir en Word","Imprimir");
+                MCchoices.getSelectionModel().selectFirst();MCinvoke(MCwindow,"MCbuildDynamicForm");Map<String,Control> MCfields=MCvalue(MCwindow,"MCinputs");assertThat(MCfields.keySet()).containsExactlyInAnyOrder("nombre","cliente_dni");MCwindow.MCroot().applyCss();MCwindow.MCroot().layout();assertThat(MCbuttonLabels((BorderPane)MCvalue(MCwindow,"MCgeneratorPage"))).contains("Consultar API","Abrir en Word","Imprimir").doesNotContain("Previsualizar","Guardar DOCX","Guardar PDF");
                 MCgroups.getSelectionModel().select(MCgroups.getItems().stream().filter(MCg->MCg.MCid()==MCb.MCid()).findFirst().orElseThrow());assertThat(MCchoices.getItems()).extracting(MCTemplate::MCid).containsExactly(MCsecond.MCid());
                 TextField MCsearch=MCvalue(MCwindow,"MCgenerateSearch");MCsearch.setText("carta");assertThat(MCchoices.getItems()).isEmpty();MCsearch.clear();MCgroups.getSelectionModel().selectFirst();MCsearch.setText("CaRtA");assertThat(MCchoices.getItems()).extracting(MCTemplate::MCid).containsExactly(MCfirst.MCid());assertThat(MCchoices.getItems()).extracting(MCTemplate::MCid).doesNotContain(MCunassigned.MCid());
             }finally{MCstage.close();}return null;
@@ -643,6 +643,38 @@ class MCTemplateCatalogUiTest {
             MCinvoke(MCwindow,"MCshowLibrary");ListView<MCTemplate> MCcatalog=MCvalue(MCwindow,"MClibraryList");assertThat(MCcatalog.getItems()).extracting(MCTemplate::MCid).containsExactly(MCb.MCid(),MCz.MCid(),MCa.MCid(),MCc.MCid());
             ((ComboBox<String>)MCvalue(MCwindow,"MClibrarySort")).setValue("Nombre Z-A");assertThat(MCcatalog.getItems()).extracting(MCTemplate::MCid).containsExactly(MCz.MCid(),MCb.MCid(),MCc.MCid(),MCa.MCid());
         }finally{MCstage.close();}return null;});
+    }
+
+    @Test void MCvariableChangesRefreshOpenViewsAndKeepGenerationEditsAndSelection()throws Exception{
+        MCDocumentStore MCstore=new MCDocumentStore(MCtemp,false);
+        MCDefinition MCdefinition=MCstore.MCsaveDefinition(new MCDefinition(0,"dato","Dato anterior","Texto corto","Inicial",false,"dd/MM/yyyy",false));
+        MCTemplate MCtemplate=MCtemplate(MCstore,"Carta reactiva","{{dato}}");MCTemplateGroup MCgroup=MCstore.MCsaveGroup(0,"Cartas");MCstore.MCsetTemplateGroups(MCtemplate.MCid(),List.of(MCgroup.MCid()));
+        MCStudioWindow MCwindow=MCfx(()->{Stage MCstage=new Stage();MCStudioWindow MCcreated=new MCStudioWindow(MCstage,MCstore);MCstage.setScene(MCscene(MCcreated));MCstage.show();
+            MCinvoke(MCcreated,"MCshowGenerator");((ComboBox<MCTemplate>)MCvalue(MCcreated,"MCgenerateTemplate")).getSelectionModel().selectFirst();
+            ((TextField)((Map<String,Control>)MCvalue(MCcreated,"MCinputs")).get("dato")).setText("Edición del formulario");
+            ((TextField)MCvalue(MCcreated,"MCgenerateSearch")).setText("Carta");
+            ((XWPFDocument)MCvalue(MCcreated,"MCgenerationDocument")).getParagraphs().get(0).createRun().setText(" Edición directa");return MCcreated;});
+        try{
+            Object MCdocument=MCfx(()->MCvalue(MCwindow,"MCgenerationDocument"));
+            // A separate store instance must invalidate the same database's views.
+            MCDocumentStore MCother=new MCDocumentStore(MCtemp,false);
+            MCother.MCsaveDefinition(new MCDefinition(MCdefinition.MCid(),"dato","Dato actualizado","Texto largo","Nuevo",false,"dd/MM/yyyy",false));
+            MCfx(()->{
+                assertThat(((ComboBox<MCTemplate>)MCvalue(MCwindow,"MCgenerateTemplate")).getValue().MCid()).isEqualTo(MCtemplate.MCid());
+                assertThat(((ComboBox<MCTemplateGroup>)MCvalue(MCwindow,"MCgenerateGroup")).getValue().MCid()).isEqualTo(MCgroup.MCid());
+                assertThat(((TextField)MCvalue(MCwindow,"MCgenerateSearch")).getText()).isEqualTo("Carta");
+                Map<String,MCDefinition> MCdefinitions=MCvalue(MCwindow,"MCformDefinitions");assertThat(MCdefinitions.get("dato").MClabel()).isEqualTo("Dato actualizado");
+                assertThat(((TextField)((Map<String,Control>)MCvalue(MCwindow,"MCinputs")).get("dato")).getText()).isEqualTo("Edición del formulario");
+                assertThat((Object)MCvalue(MCwindow,"MCgenerationDocument")).isSameAs(MCdocument);assertThat(((XWPFDocument)MCdocument).getParagraphs().get(0).getText()).contains("Edición directa");
+                // Navigate in the very same FX turn as the write: no event-loop delay is allowed.
+                MCstore.MCsaveDefinition(new MCDefinition(0,"nuevo","Nueva variable","Texto corto",""));
+                MCinvoke(MCwindow,"MCshowLibrary");assertThat(((ListView<MCDefinition>)MCvalue(MCwindow,"MCvariableList")).getItems()).extracting(MCDefinition::MCkey).contains("nuevo");
+                MCinvoke(MCwindow,"MCshowEditor");assertThat(((ListView<MCDefinition>)MCvalue(MCwindow,"MCvariableList")).getItems()).extracting(MCDefinition::MClabel).contains("Dato actualizado","Nueva variable");
+                MCinvoke(MCwindow,"MCshowGenerator");assertThat(((Map<String,MCDefinition>)MCvalue(MCwindow,"MCformDefinitions")).get("dato").MClabel()).isEqualTo("Dato actualizado");return null;
+            });
+            MCother.MCdeleteDefinition(MCother.MCdefinitions().stream().filter(MCd->MCd.MCkey().equals("nuevo")).findFirst().orElseThrow().MCid());
+            MCfx(()->{assertThat(((ListView<MCDefinition>)MCvalue(MCwindow,"MCvariableList")).getItems()).extracting(MCDefinition::MCkey).doesNotContain("nuevo").contains("dato");assertThat(((Map<String,MCDefinition>)MCvalue(MCwindow,"MCformDefinitions"))).containsKey("dato");return null;});
+        }finally{MCfx(()->{((Stage)MCvalue(MCwindow,"MCstage")).close();return null;});}
     }
 
     @FunctionalInterface private interface MCDialogCheck {void MCcheck(DialogPane MCpane)throws Exception;}

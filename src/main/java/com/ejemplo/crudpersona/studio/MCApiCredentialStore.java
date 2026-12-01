@@ -6,6 +6,11 @@ import java.time.*;
 import java.util.*;
 
 public final class MCApiCredentialStore {
+    private final MCDataChanges MCchanges;
+    public void addChangeListener(java.util.function.Consumer<String> listener){MCchanges.addChangeListener(listener);}
+    public void removeChangeListener(java.util.function.Consumer<String> listener){MCchanges.removeChangeListener(listener);}
+    public void notifyDataChanged(String topic){MCchanges.notifyDataChanged(topic);}
+
     public record MCCredential(@com.fasterxml.jackson.annotation.JsonProperty("id") long MCid,@com.fasterxml.jackson.annotation.JsonProperty("name") String MCname,@com.fasterxml.jackson.annotation.JsonProperty("provider") String MCprovider,@com.fasterxml.jackson.annotation.JsonProperty("enabled") boolean MCenabled,@com.fasterxml.jackson.annotation.JsonProperty("createdAt") String MCcreatedAt,@com.fasterxml.jackson.annotation.JsonProperty("status") String MCstatus,
                              @com.fasterxml.jackson.annotation.JsonProperty("invalidMonth") String MCinvalidMonth,@com.fasterxml.jackson.annotation.JsonProperty("invalidStreak") int MCinvalidStreak,@com.fasterxml.jackson.annotation.JsonProperty("retryAfter") long MCretryAfter,@com.fasterxml.jackson.annotation.JsonProperty("lastUsed") String MClastUsed,
                              @com.fasterxml.jackson.annotation.JsonProperty("requests") int MCrequests,@com.fasterxml.jackson.annotation.JsonProperty("successes") int MCsuccesses,@com.fasterxml.jackson.annotation.JsonProperty("failures") int MCfailures){
@@ -16,7 +21,7 @@ public final class MCApiCredentialStore {
     private final Clock MCclock;
     public MCApiCredentialStore(Path MCdirectory)throws Exception{this(MCdirectory,Clock.systemDefaultZone());}
     MCApiCredentialStore(Path MCdirectory,Clock MCclock)throws Exception{
-        this.MCdirectory=MCdirectory;this.MCclock=MCclock;MCurl="jdbc:sqlite:"+MCdirectory.resolve("studio.db");
+        this.MCdirectory=MCdirectory;MCchanges=MCDataChanges.forDirectory(MCdirectory);this.MCclock=MCclock;MCurl="jdbc:sqlite:"+MCdirectory.resolve("studio.db");
         try(Connection MCc=MCopen();Statement MCs=MCc.createStatement()){
             MCs.executeUpdate("CREATE TABLE IF NOT EXISTS api_credential(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,provider TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'Disponible',invalid_month TEXT,invalid_streak INTEGER NOT NULL DEFAULT 0,retry_after INTEGER NOT NULL DEFAULT 0,last_used TEXT)");
             MCs.executeUpdate("CREATE TABLE IF NOT EXISTS api_credential_usage(credential_id INTEGER NOT NULL,month TEXT NOT NULL,requests INTEGER NOT NULL DEFAULT 0,successes INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(credential_id,month))");
@@ -39,18 +44,36 @@ public final class MCApiCredentialStore {
         try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement(MCsql)){MCs.setString(1,MCmonth);try(ResultSet MCr=MCs.executeQuery()){while(MCr.next())MCout.add(new MCCredential(MCr.getLong("id"),MCr.getString("name"),MCr.getString("provider"),MCr.getInt("enabled")==1,MCr.getString("created_at"),MCr.getString("status"),MCr.getString("invalid_month"),MCr.getInt("invalid_streak"),MCr.getLong("retry_after"),MCr.getString("last_used"),MCr.getInt("requests"),MCr.getInt("successes"),MCr.getInt("failures")));}}return MCout;
     }
     public MCCredential MCadd(String MCname,String MCprovider,String MCtoken)throws Exception{
+        return MCchanges.write("credentials", () -> MCaddWrite(MCname,MCprovider,MCtoken));
+    }
+    private MCCredential MCaddWrite(String MCname,String MCprovider,String MCtoken) throws Exception {
         MCvalidate(MCname,MCprovider);if(MCtoken==null||MCtoken.isBlank())throw new IllegalArgumentException("Escriba una clave API.");long MCid;
         try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("INSERT INTO api_credential(name,provider,created_at) VALUES(?,?,?)",Statement.RETURN_GENERATED_KEYS)){MCs.setString(1,MCname.trim());MCs.setString(2,MCprovider);MCs.setString(3,LocalDateTime.now(MCclock).toString());MCs.executeUpdate();try(ResultSet MCr=MCs.getGeneratedKeys()){if(!MCr.next())throw new SQLException("No se creó la credencial.");MCid=MCr.getLong(1);}}
         try{MCvault(MCid).MCsave(MCtoken);}catch(Exception MCe){try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM api_credential WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}throw MCe;}
         return MCcredentials().stream().filter(MCx->MCx.MCid()==MCid).findFirst().orElseThrow();
     }
     private static void MCvalidate(String MCname,String MCprovider){if(MCname==null||MCname.isBlank()||!List.of("Factiliza","APIsPERU").contains(MCprovider))throw new IllegalArgumentException("Nombre o proveedor inválido.");}
-    public void MCrename(long MCid,String MCname)throws SQLException{if(MCname==null||MCname.isBlank())throw new IllegalArgumentException("Escriba un nombre.");try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("UPDATE api_credential SET name=? WHERE id=?")){MCs.setString(1,MCname.trim());MCs.setLong(2,MCid);MCs.executeUpdate();}}
-    public void MCenabled(long MCid,boolean MCenabled)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("UPDATE api_credential SET enabled=? WHERE id=?")){MCs.setInt(1,MCenabled?1:0);MCs.setLong(2,MCid);MCs.executeUpdate();}}
-    public void MCreplace(long MCid,String MCtoken)throws Exception{MCvault(MCid).MCsave(MCtoken);try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("UPDATE api_credential SET status='Disponible',invalid_month=NULL,invalid_streak=0,retry_after=0 WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
+    public void MCrename(long MCid,String MCname)throws SQLException{
+        MCchanges.write("credentials", () -> { MCrenameWrite(MCid,MCname); return null; });
+    }
+    private void MCrenameWrite(long MCid,String MCname) throws SQLException {if(MCname==null||MCname.isBlank())throw new IllegalArgumentException("Escriba un nombre.");try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("UPDATE api_credential SET name=? WHERE id=?")){MCs.setString(1,MCname.trim());MCs.setLong(2,MCid);MCs.executeUpdate();}}
+    public void MCenabled(long MCid,boolean MCenabled)throws SQLException{
+        MCchanges.write("credentials", () -> { MCenabledWrite(MCid,MCenabled); return null; });
+    }
+    private void MCenabledWrite(long MCid,boolean MCenabled) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("UPDATE api_credential SET enabled=? WHERE id=?")){MCs.setInt(1,MCenabled?1:0);MCs.setLong(2,MCid);MCs.executeUpdate();}}
+    public void MCreplace(long MCid,String MCtoken)throws Exception{
+        MCchanges.write("credentials", () -> { MCreplaceWrite(MCid,MCtoken); return null; });
+    }
+    private void MCreplaceWrite(long MCid,String MCtoken) throws Exception {MCvault(MCid).MCsave(MCtoken);try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("UPDATE api_credential SET status='Disponible',invalid_month=NULL,invalid_streak=0,retry_after=0 WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
     public String MCtoken(long MCid)throws Exception{return MCvault(MCid).MCload();}
-    public void MCdelete(long MCid)throws Exception{MCCredential MCcredential=MCcredentials().stream().filter(MCx->MCx.MCid()==MCid).findFirst().orElseThrow();try(Connection MCc=MCopen()){MCc.setAutoCommit(false);try(PreparedStatement MCs=MCc.prepareStatement("INSERT INTO api_credential_retired(name,provider,retired_at,invalid_month,invalid_streak,failure_count) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM api_credential_failure WHERE credential_id=?))")){MCs.setString(1,MCcredential.MCname());MCs.setString(2,MCcredential.MCprovider());MCs.setString(3,LocalDateTime.now(MCclock).toString());MCs.setString(4,MCcredential.MCinvalidMonth());MCs.setInt(5,MCcredential.MCinvalidStreak());MCs.setLong(6,MCid);MCs.executeUpdate();}try(PreparedStatement MCs=MCc.prepareStatement("DELETE FROM api_credential_usage WHERE credential_id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}try(PreparedStatement MCs=MCc.prepareStatement("DELETE FROM api_credential_failure WHERE credential_id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}try(PreparedStatement MCs=MCc.prepareStatement("DELETE FROM api_credential WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}MCc.commit();}MCvault(MCid).MCdelete();}
+    public void MCdelete(long MCid)throws Exception{
+        MCchanges.write("credentials", () -> { MCdeleteWrite(MCid); return null; });
+    }
+    private void MCdeleteWrite(long MCid) throws Exception {MCCredential MCcredential=MCcredentials().stream().filter(MCx->MCx.MCid()==MCid).findFirst().orElseThrow();try(Connection MCc=MCopen()){MCc.setAutoCommit(false);try(PreparedStatement MCs=MCc.prepareStatement("INSERT INTO api_credential_retired(name,provider,retired_at,invalid_month,invalid_streak,failure_count) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM api_credential_failure WHERE credential_id=?))")){MCs.setString(1,MCcredential.MCname());MCs.setString(2,MCcredential.MCprovider());MCs.setString(3,LocalDateTime.now(MCclock).toString());MCs.setString(4,MCcredential.MCinvalidMonth());MCs.setInt(5,MCcredential.MCinvalidStreak());MCs.setLong(6,MCid);MCs.executeUpdate();}try(PreparedStatement MCs=MCc.prepareStatement("DELETE FROM api_credential_usage WHERE credential_id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}try(PreparedStatement MCs=MCc.prepareStatement("DELETE FROM api_credential_failure WHERE credential_id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}try(PreparedStatement MCs=MCc.prepareStatement("DELETE FROM api_credential WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}MCc.commit();}MCvault(MCid).MCdelete();}
     public void MCrecord(long MCid,MCLookupRouter.MCStatus MCstatus,long MCretryAfterSeconds)throws SQLException{
+        MCchanges.write("credentials", () -> { MCrecordWrite(MCid,MCstatus,MCretryAfterSeconds); return null; });
+    }
+    private void MCrecordWrite(long MCid,MCLookupRouter.MCStatus MCstatus,long MCretryAfterSeconds) throws SQLException {
         String MCmonth=YearMonth.now(MCclock).toString(),MCnow=LocalDateTime.now(MCclock).toString();boolean MCok=MCstatus==MCLookupRouter.MCStatus.SUCCESS||MCstatus==MCLookupRouter.MCStatus.PARTIAL;boolean MCdispatched=MCstatus!=MCLookupRouter.MCStatus.NO_INTERNET;
         try(Connection MCc=MCopen()){MCc.setAutoCommit(false);
             try(PreparedStatement MCs=MCc.prepareStatement("INSERT INTO api_credential_usage(credential_id,month,requests,successes,failures) VALUES(?,?,?,?,?) ON CONFLICT(credential_id,month) DO UPDATE SET requests=requests+excluded.requests,successes=successes+excluded.successes,failures=failures+excluded.failures")){MCs.setLong(1,MCid);MCs.setString(2,MCmonth);MCs.setInt(3,MCdispatched?1:0);MCs.setInt(4,MCok?1:0);MCs.setInt(5,MCok?0:1);MCs.executeUpdate();}

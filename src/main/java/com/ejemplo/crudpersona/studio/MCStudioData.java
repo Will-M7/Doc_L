@@ -7,6 +7,11 @@ import java.sql.*;
 import java.util.*;
 
 public final class MCStudioData {
+    private final MCDataChanges MCchanges;
+    public void addChangeListener(java.util.function.Consumer<String> listener){MCchanges.addChangeListener(listener);}
+    public void removeChangeListener(java.util.function.Consumer<String> listener){MCchanges.removeChangeListener(listener);}
+    public void notifyDataChanged(String topic){MCchanges.notifyDataChanged(topic);}
+
     private static final ObjectMapper MCJSON=new ObjectMapper();
     public record MCContact(@com.fasterxml.jackson.annotation.JsonProperty("id") long MCid,@com.fasterxml.jackson.annotation.JsonProperty("kind") String MCkind,@com.fasterxml.jackson.annotation.JsonProperty("given") String MCgiven,@com.fasterxml.jackson.annotation.JsonProperty("family") String MCfamily,@com.fasterxml.jackson.annotation.JsonProperty("documentType") String MCdocumentType,@com.fasterxml.jackson.annotation.JsonProperty("number") String MCnumber,
                           @com.fasterxml.jackson.annotation.JsonProperty("address") String MCaddress,@com.fasterxml.jackson.annotation.JsonProperty("representatives") String MCrepresentatives,@com.fasterxml.jackson.annotation.JsonProperty("extrasJson") String MCextrasJson) {
@@ -32,7 +37,7 @@ public final class MCStudioData {
     private static final String MCHISTORY_COLUMNS="id,title,template_id,template_version,generated_at,values_json,docx_path,pdf_path,docx,pdf";
     private static String MChistorySchema(String MCtable){return "CREATE TABLE "+MCtable+"(id INTEGER PRIMARY KEY,title TEXT NOT NULL,template_id INTEGER REFERENCES template(id) ON DELETE SET NULL,template_version INTEGER NOT NULL,generated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,values_json TEXT NOT NULL,docx_path TEXT,pdf_path TEXT,docx BLOB NOT NULL,pdf BLOB)";}
     public MCStudioData(Path MCdirectory)throws SQLException{
-        MCdb=MCdirectory.resolve("studio.db");
+        MCdb=MCdirectory.resolve("studio.db");MCchanges=MCDataChanges.forDirectory(MCdirectory);
         try(Connection MCc=MCopen();Statement MCs=MCc.createStatement()){
             MCs.executeUpdate("CREATE TABLE IF NOT EXISTS contact(id INTEGER PRIMARY KEY,kind TEXT NOT NULL,given TEXT NOT NULL,family TEXT NOT NULL DEFAULT '',document_type TEXT NOT NULL DEFAULT '',number TEXT NOT NULL DEFAULT '',address TEXT NOT NULL DEFAULT '',representatives TEXT NOT NULL DEFAULT '',extras_json TEXT NOT NULL DEFAULT '{}')");
             MCs.executeUpdate("CREATE INDEX IF NOT EXISTS ix_contact_number ON contact(number)");
@@ -63,6 +68,9 @@ public final class MCStudioData {
         }return MCdocuments;
     }
     public MCClientDocument MCaddClientDocument(long MCcontactId,String MCtitle,String MCfileName,String MCextension,byte[] MCbytes)throws SQLException{
+        return MCchanges.write("clients", () -> MCaddClientDocumentWrite(MCcontactId,MCtitle,MCfileName,MCextension,MCbytes));
+    }
+    private MCClientDocument MCaddClientDocumentWrite(long MCcontactId,String MCtitle,String MCfileName,String MCextension,byte[] MCbytes) throws SQLException {
         MCvalidateClientDocument(MCtitle,MCfileName,MCextension,MCbytes,"UPLOADED");
         try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("INSERT INTO client_document(contact_id,title,file_name,extension,source_type,content_bytes,updated_at) VALUES(?,?,?,?,'UPLOADED',?,?)",Statement.RETURN_GENERATED_KEYS)){
             String MCnow=java.time.Instant.now().toString();MCs.setLong(1,MCcontactId);MCs.setString(2,MCtitle);MCs.setString(3,MCfileName);MCs.setString(4,MCextension.toLowerCase(Locale.ROOT));MCs.setBytes(5,MCbytes);MCs.setString(6,MCnow);MCs.executeUpdate();
@@ -70,6 +78,9 @@ public final class MCStudioData {
         }
     }
     public void MCreplaceClientDocument(long MCdocId,String MCnewTitle,String MCnewFileName,String MCnewExtension,byte[] MCnewBytes,String MCsourceType)throws SQLException{
+        MCchanges.write("clients", () -> { MCreplaceClientDocumentWrite(MCdocId,MCnewTitle,MCnewFileName,MCnewExtension,MCnewBytes,MCsourceType); return null; });
+    }
+    private void MCreplaceClientDocumentWrite(long MCdocId,String MCnewTitle,String MCnewFileName,String MCnewExtension,byte[] MCnewBytes,String MCsourceType) throws SQLException {
         MCvalidateClientDocument(MCnewTitle,MCnewFileName,MCnewExtension,MCnewBytes,MCsourceType);
         try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("UPDATE client_document SET title=?,file_name=?,extension=?,content_bytes=?,source_type=?,updated_at=? WHERE id=?")){
             MCs.setString(1,MCnewTitle);MCs.setString(2,MCnewFileName);MCs.setString(3,MCnewExtension.toLowerCase(Locale.ROOT));MCs.setBytes(4,MCnewBytes);MCs.setString(5,MCsourceType);MCs.setString(6,java.time.Instant.now().toString());MCs.setLong(7,MCdocId);
@@ -85,6 +96,9 @@ public final class MCStudioData {
         return new MCClientDocument(MCr.getLong("id"),MCr.getLong("contact_id"),MCr.getString("title"),MCr.getString("file_name"),MCr.getString("extension"),MCr.getString("source_type"),MCr.getBytes("content_bytes"),MCr.getString("updated_at"));
     }
     public void MClinkHistoryToContacts(long MChistoryId,Collection<Long> MCcontactIds)throws SQLException{
+        MCchanges.write("history", () -> { MClinkHistoryToContactsWrite(MChistoryId,MCcontactIds); return null; });
+    }
+    private void MClinkHistoryToContactsWrite(long MChistoryId,Collection<Long> MCcontactIds) throws SQLException {
         try(Connection MCc=MCopen()){
             MCc.setAutoCommit(false);try{
                 MCHistory MChistory;
@@ -153,6 +167,9 @@ public final class MCStudioData {
     private Connection MCopen()throws SQLException{Connection MCc=DriverManager.getConnection("jdbc:sqlite:"+MCdb);try(Statement MCs=MCc.createStatement()){MCs.execute("PRAGMA foreign_keys=ON");}return MCc;}
     public List<MCContact> MCcontacts()throws SQLException{List<MCContact> MCout=new ArrayList<>();try(Connection MCc=MCopen();Statement MCs=MCc.createStatement();ResultSet MCr=MCs.executeQuery("SELECT * FROM contact ORDER BY kind,given,family")){while(MCr.next())MCout.add(new MCContact(MCr.getLong("id"),MCr.getString("kind"),MCr.getString("given"),MCr.getString("family"),MCr.getString("document_type"),MCr.getString("number"),MCr.getString("address"),MCr.getString("representatives"),MCr.getString("extras_json")));}return MCout;}
     public synchronized MCContact MCsaveContact(MCContact MCx)throws SQLException{
+        return MCchanges.write("clients", () -> MCsaveContactWrite(MCx));
+    }
+    private MCContact MCsaveContactWrite(MCContact MCx) throws SQLException {
         try(Connection MCc=MCopen()){
             MCc.setAutoCommit(false);
             try{
@@ -170,6 +187,9 @@ public final class MCStudioData {
         }
     }
     public synchronized MCContact MCupsertContact(MCContact MCincoming)throws SQLException{
+        return MCchanges.write("clients", () -> MCupsertContactWrite(MCincoming));
+    }
+    private MCContact MCupsertContactWrite(MCContact MCincoming) throws SQLException {
         MCContact MCexisting=MCmatchingContact(MCincoming);
         return MCsaveContact(MCexisting==null?MCincoming:MCmergeContact(MCexisting,MCincoming));
     }
@@ -191,8 +211,14 @@ public final class MCStudioData {
     }
     private static String MCprefer(String MCnewer,String MColder){return MCnewer==null||MCnewer.isBlank()?MColder:MCnewer;}
     private static void MCbindContact(PreparedStatement MCs,MCContact MCx)throws SQLException{MCs.setString(1,MCx.MCkind());MCs.setString(2,MCx.MCgiven());MCs.setString(3,MCx.MCfamily());MCs.setString(4,MCx.MCdocumentType().trim().toUpperCase(Locale.ROOT));MCs.setString(5,MCx.MCnumber().trim());MCs.setString(6,MCx.MCaddress());MCs.setString(7,MCx.MCrepresentatives());MCs.setString(8,MCx.MCextrasJson());}
-    public void MCdeleteContact(long MCid)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM contact WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
-    public int MCrecordRevision(long MCtemplateId,byte[] MCcontent)throws SQLException{try(Connection MCc=MCopen()){try(PreparedStatement MCq=MCc.prepareStatement("SELECT version,content FROM template_revision WHERE template_id=? ORDER BY version DESC LIMIT 1")){MCq.setLong(1,MCtemplateId);try(ResultSet MCr=MCq.executeQuery()){if(MCr.next()){int MCversion=MCr.getInt(1);if(Arrays.equals(MCcontent,MCr.getBytes(2)))return MCversion;return MCinsertRevision(MCc,MCtemplateId,MCversion+1,MCcontent);}}}return MCinsertRevision(MCc,MCtemplateId,1,MCcontent);}}
+    public void MCdeleteContact(long MCid)throws SQLException{
+        MCchanges.write("clients", () -> { MCdeleteContactWrite(MCid); return null; });
+    }
+    private void MCdeleteContactWrite(long MCid) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM contact WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
+    public int MCrecordRevision(long MCtemplateId,byte[] MCcontent)throws SQLException{
+        return MCchanges.write("templates", () -> MCrecordRevisionWrite(MCtemplateId,MCcontent));
+    }
+    private int MCrecordRevisionWrite(long MCtemplateId,byte[] MCcontent) throws SQLException {try(Connection MCc=MCopen()){try(PreparedStatement MCq=MCc.prepareStatement("SELECT version,content FROM template_revision WHERE template_id=? ORDER BY version DESC LIMIT 1")){MCq.setLong(1,MCtemplateId);try(ResultSet MCr=MCq.executeQuery()){if(MCr.next()){int MCversion=MCr.getInt(1);if(Arrays.equals(MCcontent,MCr.getBytes(2)))return MCversion;return MCinsertRevision(MCc,MCtemplateId,MCversion+1,MCcontent);}}}return MCinsertRevision(MCc,MCtemplateId,1,MCcontent);}}
     private static int MCinsertRevision(Connection MCc,long MCid,int MCversion,byte[] MCcontent)throws SQLException{try(PreparedStatement MCs=MCc.prepareStatement("INSERT INTO template_revision(template_id,version,content) VALUES(?,?,?)")){MCs.setLong(1,MCid);MCs.setInt(2,MCversion);MCs.setBytes(3,MCcontent);MCs.executeUpdate();}return MCversion;}
     public int MCversion(long MCtemplateId)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("SELECT COALESCE(MAX(version),0) FROM template_revision WHERE template_id=?")){MCs.setLong(1,MCtemplateId);try(ResultSet MCr=MCs.executeQuery()){return MCr.next()?MCr.getInt(1):0;}}}
     public Map<Long,String> MCrevisionDates()throws SQLException{Map<Long,String> MCdates=new HashMap<>();try(Connection MCc=MCopen();Statement MCs=MCc.createStatement();ResultSet MCr=MCs.executeQuery("SELECT template_id,MAX(created_at) FROM template_revision GROUP BY template_id")){while(MCr.next())MCdates.put(MCr.getLong(1),MCr.getString(2));}return MCdates;}
@@ -200,6 +226,9 @@ public final class MCStudioData {
     public List<MCHistory> MChistory()throws SQLException{List<MCHistory> MCout=new ArrayList<>();try(Connection MCc=MCopen();Statement MCs=MCc.createStatement();ResultSet MCr=MCs.executeQuery("SELECT * FROM document_history ORDER BY id DESC")){while(MCr.next())MCout.add(MCreadHistory(MCr));}return MCout;}
     private static MCHistory MCreadHistory(ResultSet MCr)throws SQLException{long MCvalue=MCr.getLong("template_id");Long MCtemplateId=MCr.wasNull()?null:MCvalue;return new MCHistory(MCr.getLong("id"),MCr.getString("title"),MCtemplateId,MCr.getInt("template_version"),MCr.getString("generated_at"),MCr.getString("values_json"),MCr.getString("docx_path"),MCr.getString("pdf_path"),MCr.getBytes("docx"),MCr.getBytes("pdf"));}
     public MCHistory MCsaveHistory(MCHistory MCh)throws SQLException{
+        return MCchanges.write("history", () -> MCsaveHistoryWrite(MCh));
+    }
+    private MCHistory MCsaveHistoryWrite(MCHistory MCh) throws SQLException {
         long MCid;
         try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("INSERT INTO document_history(title,template_id,template_version,values_json,docx_path,pdf_path,docx,pdf) VALUES(?,?,?,?,?,?,?,?)",Statement.RETURN_GENERATED_KEYS)){
             MCs.setString(1,MCh.MCtitle());if(MCh.MCtemplateId()==null)MCs.setNull(2,Types.INTEGER);else MCs.setLong(2,MCh.MCtemplateId());MCs.setInt(3,MCh.MCtemplateVersion());MCs.setString(4,MCh.MCvaluesJson());MCs.setString(5,MCh.MCdocxPath());MCs.setString(6,MCh.MCpdfPath());MCs.setBytes(7,MCh.MCdocx());MCs.setBytes(8,MCh.MCpdf());MCs.executeUpdate();try(ResultSet MCr=MCs.getGeneratedKeys()){MCid=MCr.next()?MCr.getLong(1):0;}
@@ -217,23 +246,53 @@ public final class MCStudioData {
         for(MCContact MCcontact:MCcontacts)if(MChistoryMatches(MCcontact,MChistory,MCindependent))MCids.add(MCcontact.MCid());
         if(!MCids.isEmpty())MClinkHistoryToContacts(MChistory.MCid(),MCids);
     }
-    public void MCdeleteHistory(long MCid)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM document_history WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
-    public void MCupdateHistoryFiles(long MCid,String MCdocxPath,String MCpdfPath,byte[] MCpdf)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("UPDATE document_history SET docx_path=COALESCE(?,docx_path),pdf_path=COALESCE(?,pdf_path),pdf=COALESCE(?,pdf) WHERE id=?")){MCs.setString(1,MCdocxPath);MCs.setString(2,MCpdfPath);MCs.setBytes(3,MCpdf);MCs.setLong(4,MCid);MCs.executeUpdate();}MCsynchronizeHistoryClients(MChistoryById(MCid));}
+    public void MCdeleteHistory(long MCid)throws SQLException{
+        MCchanges.write("history", () -> { MCdeleteHistoryWrite(MCid); return null; });
+    }
+    private void MCdeleteHistoryWrite(long MCid) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM document_history WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
+    public void MCupdateHistoryFiles(long MCid,String MCdocxPath,String MCpdfPath,byte[] MCpdf)throws SQLException{
+        MCchanges.write("history", () -> { MCupdateHistoryFilesWrite(MCid,MCdocxPath,MCpdfPath,MCpdf); return null; });
+    }
+    private void MCupdateHistoryFilesWrite(long MCid,String MCdocxPath,String MCpdfPath,byte[] MCpdf)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("UPDATE document_history SET docx_path=COALESCE(?,docx_path),pdf_path=COALESCE(?,pdf_path),pdf=COALESCE(?,pdf) WHERE id=?")){MCs.setString(1,MCdocxPath);MCs.setString(2,MCpdfPath);MCs.setBytes(3,MCpdf);MCs.setLong(4,MCid);MCs.executeUpdate();}MCsynchronizeHistoryClients(MChistoryById(MCid));}
     public List<MCMapping> MCmappings(long MCtemplateId)throws SQLException{List<MCMapping> MCout=new ArrayList<>();try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("SELECT * FROM field_mapping WHERE template_id=? ORDER BY id")){MCs.setLong(1,MCtemplateId);try(ResultSet MCr=MCs.executeQuery()){while(MCr.next())MCout.add(new MCMapping(MCr.getLong(1),MCr.getLong(2),MCr.getString(3),MCr.getString(4),MCr.getString(5)));}}return MCout;}
-    public MCMapping MCsaveMapping(MCMapping MCm)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("INSERT INTO field_mapping(template_id,source_key,api_field,target_key) VALUES(?,?,?,?)",Statement.RETURN_GENERATED_KEYS)){MCs.setLong(1,MCm.MCtemplateId());MCs.setString(2,MCm.MCsourceKey());MCs.setString(3,MCm.MCapiField());MCs.setString(4,MCm.MCtargetKey());MCs.executeUpdate();try(ResultSet MCr=MCs.getGeneratedKeys()){return new MCMapping(MCr.next()?MCr.getLong(1):0,MCm.MCtemplateId(),MCm.MCsourceKey(),MCm.MCapiField(),MCm.MCtargetKey());}}}
-    public void MCdeleteMapping(long MCid)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM field_mapping WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
-    public void MCclearMappings(long MCtemplateId)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM field_mapping WHERE template_id=?")){MCs.setLong(1,MCtemplateId);MCs.executeUpdate();}}
+    public MCMapping MCsaveMapping(MCMapping MCm)throws SQLException{
+        return MCchanges.write("bindings", () -> MCsaveMappingWrite(MCm));
+    }
+    private MCMapping MCsaveMappingWrite(MCMapping MCm) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("INSERT INTO field_mapping(template_id,source_key,api_field,target_key) VALUES(?,?,?,?)",Statement.RETURN_GENERATED_KEYS)){MCs.setLong(1,MCm.MCtemplateId());MCs.setString(2,MCm.MCsourceKey());MCs.setString(3,MCm.MCapiField());MCs.setString(4,MCm.MCtargetKey());MCs.executeUpdate();try(ResultSet MCr=MCs.getGeneratedKeys()){return new MCMapping(MCr.next()?MCr.getLong(1):0,MCm.MCtemplateId(),MCm.MCsourceKey(),MCm.MCapiField(),MCm.MCtargetKey());}}}
+    public void MCdeleteMapping(long MCid)throws SQLException{
+        MCchanges.write("bindings", () -> { MCdeleteMappingWrite(MCid); return null; });
+    }
+    private void MCdeleteMappingWrite(long MCid) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM field_mapping WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
+    public void MCclearMappings(long MCtemplateId)throws SQLException{
+        MCchanges.write("bindings", () -> { MCclearMappingsWrite(MCtemplateId); return null; });
+    }
+    private void MCclearMappingsWrite(long MCtemplateId) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM field_mapping WHERE template_id=?")){MCs.setLong(1,MCtemplateId);MCs.executeUpdate();}}
     public MCApiBinding MCapiBinding(long MCdefinitionId)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("SELECT service,path FROM variable_api_binding WHERE definition_id=?")){MCs.setLong(1,MCdefinitionId);try(ResultSet MCr=MCs.executeQuery()){return MCr.next()?new MCApiBinding(MCdefinitionId,MCr.getString(1),MCr.getString(2)):null;}}}
-    public void MCsaveApiBinding(MCApiBinding MCbinding)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("INSERT INTO variable_api_binding(definition_id,service,path) VALUES(?,?,?) ON CONFLICT(definition_id) DO UPDATE SET service=excluded.service,path=excluded.path")){MCs.setLong(1,MCbinding.MCdefinitionId());MCs.setString(2,MCbinding.MCservice());MCs.setString(3,MCbinding.MCpath());MCs.executeUpdate();}}
-    public void MCdeleteApiBinding(long MCdefinitionId)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM variable_api_binding WHERE definition_id=?")){MCs.setLong(1,MCdefinitionId);MCs.executeUpdate();}}
+    public void MCsaveApiBinding(MCApiBinding MCbinding)throws SQLException{
+        MCchanges.write("bindings", () -> { MCsaveApiBindingWrite(MCbinding); return null; });
+    }
+    private void MCsaveApiBindingWrite(MCApiBinding MCbinding) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("INSERT INTO variable_api_binding(definition_id,service,path) VALUES(?,?,?) ON CONFLICT(definition_id) DO UPDATE SET service=excluded.service,path=excluded.path")){MCs.setLong(1,MCbinding.MCdefinitionId());MCs.setString(2,MCbinding.MCservice());MCs.setString(3,MCbinding.MCpath());MCs.executeUpdate();}}
+    public void MCdeleteApiBinding(long MCdefinitionId)throws SQLException{
+        MCchanges.write("bindings", () -> { MCdeleteApiBindingWrite(MCdefinitionId); return null; });
+    }
+    private void MCdeleteApiBindingWrite(long MCdefinitionId) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM variable_api_binding WHERE definition_id=?")){MCs.setLong(1,MCdefinitionId);MCs.executeUpdate();}}
     public List<MCApiBinding> MCapiBindings()throws SQLException{List<MCApiBinding> MCout=new ArrayList<>();try(Connection MCc=MCopen();Statement MCs=MCc.createStatement();ResultSet MCr=MCs.executeQuery("SELECT definition_id,service,path FROM variable_api_binding")){while(MCr.next())MCout.add(new MCApiBinding(MCr.getLong(1),MCr.getString(2),MCr.getString(3)));}return MCout;}
     public List<MCApiContext> MCapiContexts(long MCtemplateId)throws SQLException{List<MCApiContext> MCout=new ArrayList<>();try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("SELECT template_id,variable_key,group_key,service,source FROM variable_query_context WHERE template_id=? ORDER BY group_key,source DESC,variable_key")){MCs.setLong(1,MCtemplateId);try(ResultSet MCr=MCs.executeQuery()){while(MCr.next())MCout.add(new MCApiContext(MCr.getLong(1),MCr.getString(2),MCr.getString(3),MCr.getString(4),MCr.getInt(5)==1));}}return MCout;}
-    public void MCsaveApiContext(MCApiContext MCcontext)throws SQLException{if(MCcontext.MCgroupKey()==null||MCcontext.MCgroupKey().isBlank()||MCcontext.MCvariableKey()==null||MCcontext.MCvariableKey().isBlank()||!List.of("DNI","RUC").contains(MCcontext.MCservice()))throw new IllegalArgumentException("Grupo, variable o servicio inválido.");try(Connection MCc=MCopen()){
+    public void MCsaveApiContext(MCApiContext MCcontext)throws SQLException{
+        MCchanges.write("bindings", () -> { MCsaveApiContextWrite(MCcontext); return null; });
+    }
+    private void MCsaveApiContextWrite(MCApiContext MCcontext) throws SQLException {if(MCcontext.MCgroupKey()==null||MCcontext.MCgroupKey().isBlank()||MCcontext.MCvariableKey()==null||MCcontext.MCvariableKey().isBlank()||!List.of("DNI","RUC").contains(MCcontext.MCservice()))throw new IllegalArgumentException("Grupo, variable o servicio inválido.");try(Connection MCc=MCopen()){
         if(MCcontext.MCsource())try(PreparedStatement MCcheck=MCc.prepareStatement("SELECT variable_key FROM variable_query_context WHERE template_id=? AND group_key=? AND service=? AND source=1 AND variable_key<>? LIMIT 1")){MCcheck.setLong(1,MCcontext.MCtemplateId());MCcheck.setString(2,MCcontext.MCgroupKey().trim());MCcheck.setString(3,MCcontext.MCservice());MCcheck.setString(4,MCcontext.MCvariableKey());try(ResultSet MCr=MCcheck.executeQuery()){if(MCr.next())throw new IllegalArgumentException("El grupo ya tiene un número a consultar. Use otro grupo independiente.");}}
         try(PreparedStatement MCs=MCc.prepareStatement("INSERT INTO variable_query_context(template_id,variable_key,group_key,service,source) VALUES(?,?,?,?,?) ON CONFLICT(template_id,variable_key) DO UPDATE SET group_key=excluded.group_key,service=excluded.service,source=excluded.source")){MCs.setLong(1,MCcontext.MCtemplateId());MCs.setString(2,MCcontext.MCvariableKey());MCs.setString(3,MCcontext.MCgroupKey().trim());MCs.setString(4,MCcontext.MCservice());MCs.setInt(5,MCcontext.MCsource()?1:0);MCs.executeUpdate();}
     }}
-    public void MCdeleteApiContext(long MCtemplateId,String MCvariableKey)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM variable_query_context WHERE template_id=? AND variable_key=?")){MCs.setLong(1,MCtemplateId);MCs.setString(2,MCvariableKey);MCs.executeUpdate();}}
-    public void MCclearApiContexts(long MCtemplateId)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM variable_query_context WHERE template_id=?")){MCs.setLong(1,MCtemplateId);MCs.executeUpdate();}}
+    public void MCdeleteApiContext(long MCtemplateId,String MCvariableKey)throws SQLException{
+        MCchanges.write("bindings", () -> { MCdeleteApiContextWrite(MCtemplateId,MCvariableKey); return null; });
+    }
+    private void MCdeleteApiContextWrite(long MCtemplateId,String MCvariableKey) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM variable_query_context WHERE template_id=? AND variable_key=?")){MCs.setLong(1,MCtemplateId);MCs.setString(2,MCvariableKey);MCs.executeUpdate();}}
+    public void MCclearApiContexts(long MCtemplateId)throws SQLException{
+        MCchanges.write("bindings", () -> { MCclearApiContextsWrite(MCtemplateId); return null; });
+    }
+    private void MCclearApiContextsWrite(long MCtemplateId) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM variable_query_context WHERE template_id=?")){MCs.setLong(1,MCtemplateId);MCs.executeUpdate();}}
     public List<MCContactBinding> MCcontactBindings(long MCtemplateId)throws SQLException{
         List<MCContactBinding> MCout=new ArrayList<>();
         try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("SELECT * FROM contact_binding WHERE template_id=? ORDER BY group_key,id")){
@@ -242,6 +301,9 @@ public final class MCStudioData {
         return MCout;
     }
     public MCContactBinding MCsaveContactBinding(MCContactBinding MCb)throws SQLException{
+        return MCchanges.write("bindings", () -> MCsaveContactBindingWrite(MCb));
+    }
+    private MCContactBinding MCsaveContactBindingWrite(MCContactBinding MCb) throws SQLException {
         if(MCb.MCgroupKey()==null||MCb.MCgroupKey().isBlank()||!List.of("Persona","Empresa").contains(MCb.MCkind())||MCb.MCfield()==null||MCb.MCfield().isBlank()||MCb.MCvariableKey()==null||MCb.MCvariableKey().isBlank())throw new IllegalArgumentException("Asociación incompleta.");
         try(Connection MCc=MCopen()){
             try(PreparedStatement MCcheck=MCc.prepareStatement("SELECT kind FROM contact_binding WHERE template_id=? AND group_key=? LIMIT 1")){
@@ -255,8 +317,14 @@ public final class MCStudioData {
             }
         }
     }
-    public void MCdeleteContactBinding(long MCid)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM contact_binding WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
-    public void MCclearContactBindings(long MCtemplateId)throws SQLException{try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM contact_binding WHERE template_id=?")){MCs.setLong(1,MCtemplateId);MCs.executeUpdate();}}
+    public void MCdeleteContactBinding(long MCid)throws SQLException{
+        MCchanges.write("bindings", () -> { MCdeleteContactBindingWrite(MCid); return null; });
+    }
+    private void MCdeleteContactBindingWrite(long MCid) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM contact_binding WHERE id=?")){MCs.setLong(1,MCid);MCs.executeUpdate();}}
+    public void MCclearContactBindings(long MCtemplateId)throws SQLException{
+        MCchanges.write("bindings", () -> { MCclearContactBindingsWrite(MCtemplateId); return null; });
+    }
+    private void MCclearContactBindingsWrite(long MCtemplateId) throws SQLException {try(Connection MCc=MCopen();PreparedStatement MCs=MCc.prepareStatement("DELETE FROM contact_binding WHERE template_id=?")){MCs.setLong(1,MCtemplateId);MCs.executeUpdate();}}
     public MCContact MCmatchingContact(String MCkind,String MCdocumentType,String MCnumber)throws SQLException{
         try(Connection MCc=MCopen()){return MCmatchingContact(MCc,MCkind,MCdocumentType,MCnumber);}
     }
@@ -304,6 +372,9 @@ public final class MCStudioData {
         return switch(MCnormalizedKey){case "dni","ruc","documento","number"->MCcontact.MCnumber();case "direccion","domicilio","address"->MCcontact.MCaddress();case "apellidos","family"->MCcontact.MCfamily();default->"";};
     }
     public void MCrememberPair(String MCsourceKey,String MCsourceValue,String MCtargetKey,String MCtargetValue,boolean MCbidirectional)throws SQLException{
+        MCchanges.write("suggestions", () -> { MCrememberPairWrite(MCsourceKey,MCsourceValue,MCtargetKey,MCtargetValue,MCbidirectional); return null; });
+    }
+    private void MCrememberPairWrite(String MCsourceKey,String MCsourceValue,String MCtargetKey,String MCtargetValue,boolean MCbidirectional) throws SQLException {
         if(MCsourceValue==null||MCsourceValue.isBlank()||MCtargetValue==null||MCtargetValue.isBlank())return;
         try(Connection MCc=MCopen()){
             MCc.setAutoCommit(false);try{
@@ -335,6 +406,9 @@ public final class MCStudioData {
         List<MCSuggestion> MCout=new ArrayList<>();for(var MCentry:MCresults.entrySet()){MCout.add(new MCSuggestion(MCdisplay.get(MCentry.getKey()),Map.copyOf(MCentry.getValue()),MCorigins.get(MCentry.getKey())));if(MCout.size()==10)break;}return MCout;
     }
     public void MClearnComplements(List<MCDocumentStore.MCDefinition> MCdefinitions,List<MCDocumentStore.MCComplement> MClinks,Map<String,String> MCvalues)throws SQLException{
+        MCchanges.write("suggestions", () -> { MClearnComplementsWrite(MCdefinitions,MClinks,MCvalues); return null; });
+    }
+    private void MClearnComplementsWrite(List<MCDocumentStore.MCDefinition> MCdefinitions,List<MCDocumentStore.MCComplement> MClinks,Map<String,String> MCvalues) throws SQLException {
         Map<Long,MCDocumentStore.MCDefinition> MCdefs=new HashMap<>();MCdefinitions.forEach(MCd->MCdefs.put(MCd.MCid(),MCd));Map<String,String> MCnormalizedValues=new HashMap<>();MCvalues.forEach((MCk,MCv)->MCnormalizedValues.put(MCvariableKey(MCk),MCv));
         for(var MClink:MClinks){var MCsource=MCdefs.get(MClink.MCsourceDefId());var MCtarget=MCdefs.get(MClink.MCtargetDefId());if(MCsource==null||MCtarget==null)continue;String MCa=MCnormalizedValues.get(MCvariableKey(MCsource.MCkey())),MCb=MCnormalizedValues.get(MCvariableKey(MCtarget.MCkey()));if(MCa==null||MCb==null||MCa.isBlank()||MCb.isBlank())continue;
             MCrememberPair(MCsource.MCkey(),MCa,MCtarget.MCkey(),MCb,MClink.MCbidirectional());

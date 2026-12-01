@@ -78,6 +78,12 @@ public final class MCStudioWindow {
     private Button MCthemeButton, MCcollapseButton;
     private ToggleButton MCgenerateNavigation;
     private boolean MCdarkTheme, MCcollapsed;
+    private boolean MCrefreshingData, MCpreservingGeneration, MCclosed;
+    private String MCgenerationConfiguration = "";
+    private final List<Runnable> MCcontactSelectorRefreshes=new ArrayList<>();
+    private final Set<String> MCpendingTopics = new LinkedHashSet<>();
+    private boolean MCrefreshScheduled;
+    private final java.util.function.Consumer<String> MCdataListener = this::MCqueueDataRefresh;
     private final ComboBox<MCTemplate> MCtemplateChoice = new ComboBox<>();
     private BorderPane MClibraryPage;
     private final ListView<MCTemplate> MClibraryList=new ListView<>();
@@ -271,10 +277,129 @@ public final class MCStudioWindow {
         MCbuildLibrary();
         MCbuildGenerator();
         MCbuildContacts();MCbuildHistory();MCbuildApi();MCbuildSettings();
+        MCstore.addChangeListener(MCdataListener);
+        MCstage.addEventHandler(WindowEvent.WINDOW_HIDDEN, MCe -> {
+            MCclosed=true;MCstore.removeChangeListener(MCdataListener);
+        });
         MCmenu.selectToggle(MCgenerateNavigation);
         Platform.runLater(() -> MCmoveIndicator(MCgenerateNavigation));
     }
     public Parent MCroot() { return MCroot; }
+
+    private void MCqueueDataRefresh(String MCtopic) {
+        synchronized(MCpendingTopics){
+            MCpendingTopics.add(MCtopic);
+            if(MCrefreshScheduled)return;
+            MCrefreshScheduled=true;
+        }
+        Platform.runLater(()->{
+            Set<String> MCtopics;
+            synchronized(MCpendingTopics){MCtopics=new LinkedHashSet<>(MCpendingTopics);MCpendingTopics.clear();MCrefreshScheduled=false;}
+            if(MCclosed||!MCstage.isShowing())return;
+            MCrefreshData(MCtopics);
+        });
+    }
+
+    private void MCrefreshData(Set<String> MCtopics) {
+        boolean MCall=MCtopics.contains("backups");
+        if(MCall||MCtopics.contains("variables")||MCtopics.contains("bindings")){
+            MCrefreshDefinitions();MCrefreshVariables();MCrefreshComplements();
+            MCclientAction(()->MCreplaceComboItems(MCcontactExtraChoice,MCstore.MCdefinitions().stream().filter(MCDefinition::MCbindToClient).toList(),MCDefinition::MCid));
+            MCrefreshMappings();MCrefreshConfigurationFields();
+        }
+        if(MCall||MCtopics.contains("templates")){
+            MCrefreshTemplates();MCrefreshLibrary();MCrefreshTransferChoices();MCclientAction(this::MCrefreshEditorPersonas);
+        }
+        if(MCall||!Collections.disjoint(MCtopics,Set.of("variables","templates","bindings"))){
+            MCrefreshGeneratorCatalog();
+            MCbatchItems.forEach(MCi->MCi.MCform.MCrefreshGeneratorForm());
+        }
+        if(MCall||MCtopics.contains("clients")||MCtopics.contains("history")){
+            MCrefreshContacts();MCrefreshClientDocuments();MCrefreshHistory();MCcontactSelectorRefreshes.forEach(Runnable::run);
+            MCbatchItems.forEach(MCi->MCi.MCform.MCcontactSelectorRefreshes.forEach(Runnable::run));
+        }
+        if(MCall||MCtopics.contains("credentials"))MCrefreshCredentialList();
+        if(MCall||MCtopics.contains("settings"))MCclientAction(()->{MCgodMode.setSelected(MCstore.MCgodModeEnabled());MCupdateGenerationModes();});
+    }
+
+    /** Navigation also reads dependencies synchronously, before a queued notification can run. */
+    private void MCrefreshView(String MCtitle) {
+        switch(MCtitle){
+            case "Variables" -> MCrefreshComplements();
+            case "Plantillas" -> MCrefreshVariables();
+            case "Editor de plantillas" -> {MCrefreshComplements();MCclientAction(this::MCrefreshEditorPersonas);MCrefreshConfigurationFields();}
+            case "Generar documentos" -> MCrefreshGeneratorForm();
+            case "Clientes" -> {MCrefreshContactExtras();MCrefreshClientDocuments();}
+            default -> { }
+        }
+    }
+
+    private <T> void MCreplaceListItems(ListView<T> MCview,List<T> MCitems,java.util.function.ToLongFunction<T> MCid) {
+        if(MCview.getItems().equals(MCitems))return;
+        T MCselected=MCview.getSelectionModel().getSelectedItem();
+        boolean MCprevious=MCrefreshingData;MCrefreshingData=true;
+        try{
+            MCview.getItems().setAll(MCitems);
+            MCview.getSelectionModel().select(MCselected==null?null:MCitems.stream().filter(MCi->MCid.applyAsLong(MCi)==MCid.applyAsLong(MCselected)).findFirst().orElse(null));
+        }finally{MCrefreshingData=MCprevious;}
+    }
+
+    private <T> void MCreplaceComboItems(ComboBox<T> MCview,List<T> MCitems,java.util.function.ToLongFunction<T> MCid) {
+        if(MCview.getItems().equals(MCitems))return;
+        T MCselected=MCview.getValue();MCview.getItems().setAll(MCitems);
+        MCview.getSelectionModel().select(MCselected==null?null:MCitems.stream().filter(MCi->MCid.applyAsLong(MCi)==MCid.applyAsLong(MCselected)).findFirst().orElse(null));
+    }
+
+    private void MCrefreshGeneratorCatalog() {
+        MCrefreshingGenerator=true;
+        try{
+            List<MCTemplateGroup> MCgroups=MCstore.MCgroups();
+            MCreplaceComboItems(MCgenerateGroup,MCgroups,MCTemplateGroup::MCid);
+            if(MCgenerateGroup.getValue()==null&&!MCgroups.isEmpty())MCgenerateGroup.getSelectionModel().selectFirst();
+        }catch(Exception MCe){MCerror(MCe);}finally{MCrefreshingGenerator=false;}
+        if(MCupdatingClientDocument==null)MCrefreshKinds();
+        MCrefreshGeneratorForm();
+    }
+
+    private String MCgeneratorConfiguration()throws Exception {
+        MCTemplate MCtemplate=MCgenerateTemplate.getValue();
+        if(MCtemplate==null)return "";
+        return MCjson.writeValueAsString(List.of(MCtemplate.MCid(),MCvariablesForTemplate(MCtemplate),MCstore.MCdefinitions(),
+                MCstore.MCcomplements(),MCstore.MCpersonas(MCtemplate.MCid()),MCdata.MCapiBindings(),
+                MCdata.MCapiContexts(MCtemplate.MCid()),MCdata.MCcontactBindings(MCtemplate.MCid()),MCdata.MCmappings(MCtemplate.MCid())));
+    }
+
+    private void MCrefreshGeneratorForm() {
+        try{
+            if(MCgenerateTemplate.getValue()==null||MCgeneratorConfiguration().equals(MCgenerationConfiguration))return;
+            Map<String,String> MCvalues=MCcurrentFormValues();Map<String,MCDefinition> MColdDefinitions=new HashMap<>(MCformDefinitions);Set<String> MCmanual=new HashSet<>(MCmanuallyEdited);
+            Map<String,String> MCoverrides=new LinkedHashMap<>(MClocalValueOverrides);
+            MCpreservingGeneration=true;boolean MCprevious=MCapplyingApi;MCapplyingApi=true;
+            try{
+                MCbuildDynamicForm();
+                MCinputs.forEach((MCkey,MCinput)->{if(MCvalues.containsKey(MCkey)&&(MCmanual.contains(MCkey)||!MColdDefinitions.containsKey(MCkey)||!Objects.equals(MCvalues.get(MCkey),MColdDefinitions.get(MCkey).MCinitialValue())))MCsetInput(MCinput,MCvalues.get(MCkey));});
+                MCmanuallyEdited.addAll(MCmanual);MClocalValueOverrides.putAll(MCoverrides);
+                if(MCgenerationDocument!=null){
+                    MCgenerationValueAliases.clear();List<MCDefinition> MCdefinitions=MCstore.MCdefinitions();
+                    for(String MCkey:MCdocumentValues(MCDocumentEngine.MCbytes(MCgenerationDocument),MCcurrentFormValues()).keySet()){
+                        MCDefinition MCdefinition=MCdefinitions.stream().filter(MCd->MCd.MCkey().equals(MCDocumentEngine.MCbaseKey(MCkey))).findFirst().orElse(null);
+                        MCgenerationValueAliases.put(MCkey,MCdefinition!=null&&!MCdefinition.MCbindToClient()?MCdefinition.MCkey():MCkey);
+                    }
+                }
+                MCrefreshGenerationValues();
+            }finally{MCpreservingGeneration=false;MCapplyingApi=MCprevious;}
+        }catch(Exception MCe){MCerror(MCe);}
+    }
+
+    private void MCrefreshConfigurationFields() {
+        Map<String,Boolean> MCrequired=new LinkedHashMap<>(MCkindRequiredChoices);
+        Map<String,String> MCdefaults=new LinkedHashMap<>(MCkindDefaultChoices);
+        MCVariable MCbinding=MCbindingVariable.getValue(),MCadding=MCaddFieldChoice.getValue();
+        MCloadFieldsForTemplate();
+        MCkindRequiredChoices.putAll(MCrequired);MCkindDefaultChoices.putAll(MCdefaults);
+        if(MCbinding!=null)MCbindingVariable.getSelectionModel().select(MCbindingVariable.getItems().stream().filter(MCv->MCv.MCid()==MCbinding.MCid()).findFirst().orElse(null));
+        if(MCadding!=null)MCaddFieldChoice.getSelectionModel().select(MCaddFieldChoice.getItems().stream().filter(MCv->MCv.MCid()==MCadding.MCid()).findFirst().orElse(null));
+    }
 
     interface MCDocumentActions {
         void MCopen(Path MCdocument)throws Exception;
@@ -339,6 +464,7 @@ public final class MCStudioWindow {
     private void MCchangeTheme(){MCdarkTheme=!MCdarkTheme;Application.setUserAgentStylesheet(MCdarkTheme?new PrimerDark().getUserAgentStylesheet():new PrimerLight().getUserAgentStylesheet());if(MCdarkTheme)MCroot.getStyleClass().add("dark");else MCroot.getStyleClass().remove("dark");((FontIcon)MCthemeButton.getGraphic()).setIconCode(MCdarkTheme?Feather.SUN:Feather.MOON);MCthemeButton.setText(MCdarkTheme?"Modo claro":"Modo oscuro");Animations.fadeIn(MCworkspace,Duration.millis(300)).play();}
     private void MCcollapseMenu(){MCcollapsed=!MCcollapsed;double MCwidth=MCcollapsed?76:242;Timeline MCtransition=new Timeline(new KeyFrame(Duration.millis(260),new KeyValue(MCsidebar.prefWidthProperty(),MCwidth,Interpolator.SPLINE(0.4,0,0.2,1)),new KeyValue(MCsidebar.minWidthProperty(),MCwidth,Interpolator.SPLINE(0.4,0,0.2,1))));List<Node> MCtexts=new ArrayList<>(MCmenuTexts);MCtexts.add(MCbrandTexts);List<ButtonBase> MCbuttons=new ArrayList<>(MCnavigation);MCbuttons.add(MCthemeButton);MCbuttons.add(MCcollapseButton);if(MCcollapsed){MCtexts.forEach(MCn->{MCn.setVisible(false);MCn.setManaged(false);});MCbuttons.forEach(MCb->MCb.setContentDisplay(ContentDisplay.GRAPHIC_ONLY));MCtransition.play();}else{MCtransition.setOnFinished(MCe->{MCtexts.forEach(MCn->{MCn.setVisible(true);MCn.setManaged(true);});MCbuttons.forEach(MCb->MCb.setContentDisplay(ContentDisplay.LEFT));ParallelTransition MCfade=new ParallelTransition();MCtexts.forEach(MCn->MCfade.getChildren().add(Animations.fadeIn(MCn,Duration.millis(200))));MCfade.play();Platform.runLater(()->MCmoveIndicator(MCmenu.getSelectedToggle()));});MCtransition.play();}((FontIcon)MCcollapseButton.getGraphic()).setIconCode(MCcollapsed?Feather.CHEVRONS_RIGHT:Feather.CHEVRONS_LEFT);Platform.runLater(()->MCmoveIndicator(MCmenu.getSelectedToggle()));}
     private void MCpage(String MCtitle,Node MCcontent){
+        MCrefreshView(MCtitle);
         Label MCheading=new Label(MCtitle);MCheading.getStyleClass().add("pagina-titulo");
         if(!MCstatus.getStyleClass().contains("pagina-subtitulo"))MCstatus.getStyleClass().add("pagina-subtitulo");
         MCstatus.setText(switch(MCtitle){
@@ -397,7 +523,7 @@ public final class MCStudioWindow {
     private void MCbuildDefinitions(){
         MCdefinitionsPage=new BorderPane();MCdefinitionsPage.getStyleClass().add("page");
         MCdefinitionSearch.setPromptText("Buscar identificador, etiqueta o tipo");MCdefinitionSearch.textProperty().addListener((MCo,MCa,MCb)->MCrefreshDefinitions());
-        MCdefinitionList.getSelectionModel().selectedItemProperty().addListener((MCo,MCa,MCb)->MCloadDefinition(MCb));
+        MCdefinitionList.getSelectionModel().selectedItemProperty().addListener((MCo,MCa,MCb)->{if(!MCrefreshingData)MCloadDefinition(MCb);});
         MCtwoLineCells(MCdefinitionList,MCDefinition::MClabel,MCd->MCd.MCkey()+" · "+MCd.MCtype());
         VBox MCleft=new VBox(8,MCdefinitionSearch,MCdefinitionList,MCbutton("+ Nueva variable",this::MCnewDefinition),MCbutton("Duplicar variable",this::MCduplicateDefinition),MCbutton("Eliminar variable",this::MCdeleteDefinition));
         MCleft.getStyleClass().add("side-panel");MCfixedWidth(MCleft,340);MCuniformButtons(MCleft);VBox.setVgrow(MCdefinitionList,Priority.ALWAYS);MCdefinitionsPage.setLeft(MCleft);BorderPane.setMargin(MCleft,new Insets(0,14,0,0));
@@ -426,7 +552,7 @@ public final class MCStudioWindow {
     private static void MCvisible(Node MCnode,boolean MCshow){MCnode.setVisible(MCshow);MCnode.setManaged(MCshow);}
 
     private void MCshowDefinitions(){MCrefreshDefinitions();MCpage("Variables",MCdefinitionsPage);}
-    private void MCrefreshDefinitions(){try{long MCselected=MCselectedDefinition==null?0:MCselectedDefinition.MCid();String MCq=MCdefinitionSearch.getText().trim().toLowerCase();MCdefinitionList.getItems().setAll(MCstore.MCdefinitions().stream().filter(MCd->(MCd.MCkey()+" "+MCd.MClabel()+" "+MCd.MCtype()).toLowerCase().contains(MCq)).toList());if(MCselected!=0)MCdefinitionList.getSelectionModel().select(MCdefinitionList.getItems().stream().filter(MCd->MCd.MCid()==MCselected).findFirst().orElse(null));}catch(Exception MCe){MCerror(MCe);}}
+    private void MCrefreshDefinitions(){try{long MCselected=MCselectedDefinition==null?0:MCselectedDefinition.MCid();String MCq=MCdefinitionSearch.getText().trim().toLowerCase();MCreplaceListItems(MCdefinitionList,MCstore.MCdefinitions().stream().filter(MCd->(MCd.MCkey()+" "+MCd.MClabel()+" "+MCd.MCtype()).toLowerCase().contains(MCq)).toList(),MCDefinition::MCid);if(MCselected!=0)MCdefinitionList.getSelectionModel().select(MCdefinitionList.getItems().stream().filter(MCd->MCd.MCid()==MCselected).findFirst().orElse(null));MCDefinition MCfresh=MCdefinitionList.getSelectionModel().getSelectedItem();if(MCfresh!=null&&!MCfresh.equals(MCselectedDefinition))MCloadDefinition(MCfresh);else if(MCselectedDefinition!=null&&MCstore.MCdefinitions().stream().noneMatch(MCd->MCd.MCid()==MCselected))MCnewDefinition();}catch(Exception MCe){MCerror(MCe);}}
     private void MCloadDefinition(MCDefinition MCd){if(MCd==null)return;MCselectedDefinition=MCd;MCdefinitionKey.setText(MCd.MCkey());MCdefinitionKey.setDisable(true);MCdefinitionLabel.setText(MCd.MClabel());MCdefinitionType.setValue(MCVariableInput.MCvisualType(MCd.MCtype()));MCdefinitionDefault.setText(MCd.MCdefaultValue()==null?"":MCd.MCdefaultValue());MCclientScope.setSelected(MCd.MCbindToClient());MCglobalScope.setSelected(!MCd.MCbindToClient());MCautoCurrentDate.setSelected(MCd.MCautoCurrentDate());MCcurrentDateFormat.setValue(MCd.MCdateFormat());MCupdateAutomaticDatePreview();MCrefreshComplements();try{MCApiBinding MCbinding=MCdata.MCapiBinding(MCd.MCid());MCvariableScope.selectToggle(MCbinding!=null?MCapiScope:MCd.MCautoCurrentDate()?MCdateScope:!MCstore.MCcomplements(MCd.MCid()).isEmpty()?MCcomplementScope:!MCd.MCbindToClient()?MCglobalScope:MCclientScope);MCupdateVariableScope();MCdefinitionApiService.setValue(MCbinding==null?"DNI":MCbinding.MCservice());MCrefreshDefinitionApiFields();if(MCbinding!=null){String MCkey=MCApiFieldCatalog.MCcanonical(MCbinding.MCservice(),MCbinding.MCpath());MCdefinitionApiField.setValue(MCkey.startsWith("legacy:")?"Campo anterior sin equivalencia":MCApiFieldCatalog.MClabel(MCbinding.MCservice(),MCkey));}}catch(Exception MCe){MCerror(MCe);}}
     private void MCnewDefinition(){MCselectedDefinition=null;MCdefinitionList.getSelectionModel().clearSelection();MCdefinitionKey.setDisable(false);MCdefinitionKey.clear();MCdefinitionLabel.clear();MCdefinitionType.setValue(MCTYPES.get(0));MCdefinitionDefault.clear();MCdefinitionApiEnabled.setSelected(false);MCdefinitionApiService.setValue("DNI");MCdefinitionApiField.setValue(null);MCcomplementBoth.setSelected(true);MCclientScope.setSelected(true);MCautoCurrentDate.setSelected(false);MCcurrentDateFormat.setValue("dd/MM/yyyy");MCupdateAutomaticDatePreview();MCrefreshComplements();}
     private void MCrefreshDefinitionApiFields(){String MCcurrent=MCdefinitionApiField.getValue();MCdefinitionApiField.getItems().setAll(MCApiFieldCatalog.MCfields(MCdefinitionApiService.getValue()).stream().map(MCApiFieldCatalog.MCField::MClabel).toList());if(MCcurrent!=null&&MCdefinitionApiField.getItems().contains(MCcurrent))MCdefinitionApiField.setValue(MCcurrent);else MCdefinitionApiField.getSelectionModel().selectFirst();}
@@ -490,7 +616,7 @@ public final class MCStudioWindow {
     }
     private void MCattachGenerationConfiguration(){Tab MCconfig=new Tab("Configurar generación",MCcatalogPage);MCconfig.setClosable(false);MCeditorTabs.getTabs().add(MCconfig);MCeditorTabs.getSelectionModel().selectedItemProperty().addListener((MCo,MCa,MCb)->{if(MCb==MCconfig){if(MCdirty)MCsafe(this::MCsaveTemplate);MCrefreshTemplates();MCrefreshKinds();if(MCcurrentTemplate!=null&&MCkindTemplate.getValue()==null){MCkindTemplate.setValue(MCcurrentTemplate);}}});}
     private void MCshowEditor(){MCrefreshTemplates();MCrefreshVariables();MCeditorTabs.getSelectionModel().select(0);MCpage("Editor de plantillas",MCeditorPage);if(MCdocument==null)MCrichEditor.getEngine().loadContent("<html><body style='font:14px Arial;padding:30px'>Importe un DOCX o cree una plantilla nueva.</body></html>");}
-    private void MCrefreshTemplates(){try{MCupdatingTemplates=true;MCTemplate MCselected=MCcurrentTemplate;MCtemplateChoice.getItems().setAll(MCstore.MCtemplates());MCkindTemplate.getItems().setAll(MCtemplateChoice.getItems());if(MCselected!=null)MCtemplateChoice.getSelectionModel().select(MCtemplateChoice.getItems().stream().filter(MCt->MCt.MCid()==MCselected.MCid()).findFirst().orElse(null));}catch(Exception MCe){MCerror(MCe);}finally{MCupdatingTemplates=false;}}
+    private void MCrefreshTemplates(){try{MCupdatingTemplates=true;MCTemplate MCselected=MCcurrentTemplate;MCtemplateChoice.getItems().setAll(MCstore.MCtemplates());MCreplaceComboItems(MCkindTemplate,MCtemplateChoice.getItems(),MCTemplate::MCid);if(MCselected!=null)MCtemplateChoice.getSelectionModel().select(MCtemplateChoice.getItems().stream().filter(MCt->MCt.MCid()==MCselected.MCid()).findFirst().orElse(null));}catch(Exception MCe){MCerror(MCe);}finally{MCupdatingTemplates=false;}}
     private void MCnewTemplate(){TextInputDialog MCname=new TextInputDialog();MCname.setTitle("Nueva plantilla");MCname.setHeaderText("Nombre de la plantilla");String MCselected=MCname.showAndWait().orElse(null);if(MCselected==null)return;if(MCselected.isBlank())throw new IllegalArgumentException("Escriba un nombre.");if(!MCconfirmPendingSwitch())return;try{XWPFDocument MCd=new XWPFDocument();MCd.createParagraph().createRun().setText("Escriba aquí el contenido del documento.");byte[] MCcontent=MCDocumentEngine.MCbytes(MCd);MCd.close();MCTemplate MCt=MCstore.MCsaveTemplate(new MCTemplate(0,MCselected.trim(),MCcontent,MCcontent));MCdata.MCrecordRevision(MCt.MCid(),MCcontent);MCTemplateGroup MCselectedGroup=MCgroupList.getSelectionModel().getSelectedItem();if(MCselectedGroup!=null)MCstore.MCsetTemplateGroups(MCt.MCid(),List.of(MCselectedGroup.MCid()));MCrefreshTemplates();MCrefreshLibrary();MCrefreshKinds();MCopenTemplate(MCt);MCsaved("Plantilla creada");}catch(Exception MCe){MCerror(MCe);}}
     private void MCimportDocx(){FileChooser MCfc=new FileChooser();MCfc.setTitle("Importar documento Word");MCfc.getExtensionFilters().add(new FileChooser.ExtensionFilter("Documentos de Word (*.doc, *.docx, *.docm, *.dot, *.dotx, *.dotm)","*.doc","*.DOC","*.docx","*.DOCX","*.docm","*.DOCM","*.dot","*.DOT","*.dotx","*.DOTX","*.dotm","*.DOTM"));File MCfile=MCfc.showOpenDialog(MCstage);if(MCfile==null||!MCconfirmPendingSwitch())return;try{byte[] MCcontent=MCWordDocumentImporter.MCimportToDocx(MCfile.toPath());MCTemplate MCt=MCstore.MCsaveTemplate(new MCTemplate(0,MCfile.getName().replaceFirst("(?i)\\.(docx?|docm|dotx?|dotm)$",""),MCcontent,MCcontent));MCdata.MCrecordRevision(MCt.MCid(),MCcontent);MCTemplateGroup MCselectedGroup=MCgroupList.getSelectionModel().getSelectedItem();if(MCselectedGroup!=null)MCstore.MCsetTemplateGroups(MCt.MCid(),List.of(MCselectedGroup.MCid()));MCrefreshTemplates();MCrefreshLibrary();MCrefreshKinds();MCopenTemplate(MCt);MCsaved("Documento Word importado y guardado localmente");}catch(Exception MCe){MCerror(MCe);}}
     private boolean MCconfirmPendingSwitch(){if(MCdocument==null||!MCdirty)return true;Alert MCchoice=new Alert(Alert.AlertType.CONFIRMATION,"Hay cambios pendientes. ¿Guardar antes de abrir otra plantilla?",ButtonType.YES,ButtonType.NO,ButtonType.CANCEL);ButtonType MCresult=MCchoice.showAndWait().orElse(ButtonType.CANCEL);if(MCresult==ButtonType.CANCEL)return false;if(MCresult==ButtonType.YES)MCsaveTemplate();else MCdirty=false;return true;}
@@ -734,7 +860,7 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
     private void MCaddParagraph(){if(MCdocument==null)return;MCdocument.createParagraph().createRun().setText("");MCdirty=true;MCrenderDocument();}
 
     private BorderPane MCcatalogPage;
-    private void MCbuildCatalog(){MCcatalogPage=new BorderPane();MCcatalogPage.getStyleClass().add("page");VBox MCleft=new VBox(8,MCkindSearch,MCkindList,MCbutton("+ Nuevo tipo",this::MCnewKind),MCbutton("Duplicar",this::MCduplicateKind),MCbutton("Eliminar",this::MCdeleteKind));MCleft.getStyleClass().add("side-panel");MCleft.setPrefWidth(250);VBox.setVgrow(MCkindList,Priority.ALWAYS);MCkindSearch.setPromptText("Buscar título o categoría");MCkindSearch.textProperty().addListener((MCo,MCa,MCb)->MCrefreshKinds());MCkindList.getSelectionModel().selectedItemProperty().addListener((MCo,MCa,MCb)->MCloadKind(MCb));MCcatalogPage.setLeft(MCleft);
+    private void MCbuildCatalog(){MCcatalogPage=new BorderPane();MCcatalogPage.getStyleClass().add("page");VBox MCleft=new VBox(8,MCkindSearch,MCkindList,MCbutton("+ Nuevo tipo",this::MCnewKind),MCbutton("Duplicar",this::MCduplicateKind),MCbutton("Eliminar",this::MCdeleteKind));MCleft.getStyleClass().add("side-panel");MCleft.setPrefWidth(250);VBox.setVgrow(MCkindList,Priority.ALWAYS);MCkindSearch.setPromptText("Buscar título o categoría");MCkindSearch.textProperty().addListener((MCo,MCa,MCb)->MCrefreshKinds());MCkindList.getSelectionModel().selectedItemProperty().addListener((MCo,MCa,MCb)->{if(!MCrefreshingData)MCloadKind(MCb);});MCcatalogPage.setLeft(MCleft);
         MCkindDescription.setPrefRowCount(3);MCfieldList.setPrefHeight(230);MCkindActive.setSelected(true);
         HBox MCorder=new HBox(8,MCbutton("↑",()->MCmoveField(-1)),MCbutton("↓",()->MCmoveField(1)),MCbutton("Quitar campo",()->{MCVariable MCv=MCfieldList.getSelectionModel().getSelectedItem();if(MCv!=null)MCfieldList.getItems().remove(MCv);}));
         HBox MCaddField=new HBox(8,MCaddFieldChoice,MCbutton("Añadir campo",()->{MCVariable MCv=MCaddFieldChoice.getValue();if(MCv!=null&&MCfieldList.getItems().stream().noneMatch(MCx->MCx.MCkey().equals(MCv.MCkey())))MCfieldList.getItems().add(MCv);}));
@@ -744,13 +870,13 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         MCbindingGroup.setPromptText("Ej.: persona_1");MCbindingKind.getItems().setAll("Persona","Empresa");MCbindingKind.setValue("Persona");MCbindingKind.setOnAction(MCe->MCrefreshBindingFields());MCrefreshBindingFields();MCbindingList.setPrefHeight(150);
         HBox MCbindingRow=new HBox(8,MCbindingGroup,MCbindingKind,MCbindingField,MCbindingVariable);MCbindingGroup.setPrefWidth(130);MCbindingField.setPrefWidth(165);MCbindingVariable.setPrefWidth(190);
         VBox MCform=new VBox(12,new Label("CONFIGURAR GENERACIÓN"),MClabelled("Título",MCkindTitle),MClabelled("Categoría opcional",MCkindCategory),MClabelled("Descripción opcional",MCkindDescription),MClabelled("Plantilla",MCkindTemplate),MCkindActive,new Label("CAMPOS DEL FORMULARIO · Ordene con ↑ ↓"),MCfieldList,MCfieldRequired,MClabelled("Valor predeterminado del campo seleccionado",MCfieldDefault),MCorder,MCaddField,MCbutton("Guardar documento",this::MCsaveKind),new Separator(),new Label("VINCULACIÓN LOCAL DE PERSONAS Y EMPRESAS"),new Label("Cree un grupo por cada registro independiente. La generación guardará datos asociados con documento válido."),MCbindingRow,MCbutton("Añadir asociación",this::MCsaveContactBinding),MCbindingList,MCbutton("Eliminar asociación",this::MCdeleteContactBinding));MCform.getStyleClass().add("catalog-form");ScrollPane MCscroll=new ScrollPane(MCform);MCscroll.setFitToWidth(true);MCcatalogPage.setCenter(MCscroll);
-        MCkindTemplate.setOnAction(MCe->MCloadFieldsForTemplate());
+        MCkindTemplate.setOnAction(MCe->{if(!MCupdatingTemplates)MCloadFieldsForTemplate();});
     }
     private void MCshowCatalog(){MCshowEditor();MCrefreshKinds();MCeditorTabs.getSelectionModel().select(1);}
     private void MCrefreshKinds(){
         if(MCrefreshingGenerator)return;MCrefreshingGenerator=true;
         try{
-            String MCq=MCkindSearch.getText().toLowerCase(Locale.ROOT);MCkindList.getItems().setAll(MCstore.MCkinds().stream().filter(MCk->MCk.MCtitle().toLowerCase(Locale.ROOT).contains(MCq)||(MCk.MCcategory()!=null&&MCk.MCcategory().toLowerCase(Locale.ROOT).contains(MCq))).toList());
+            String MCq=MCkindSearch.getText().toLowerCase(Locale.ROOT);MCreplaceListItems(MCkindList,MCstore.MCkinds().stream().filter(MCk->MCk.MCtitle().toLowerCase(Locale.ROOT).contains(MCq)||(MCk.MCcategory()!=null&&MCk.MCcategory().toLowerCase(Locale.ROOT).contains(MCq))).toList(),MCKind::MCid);
             MCTemplate MCselected=MCgenerateTemplate.getValue();MCTemplateGroup MCgroup=MCgenerateGroup.getValue();String MCsearch=MCgenerateSearch.getText().trim();List<MCTemplate> MCchoices=new ArrayList<>();
             if(MCgroup!=null)for(MCTemplate MCtemplate:MCstore.MCtemplates())if(MCstore.MCinGroup(MCtemplate.MCid(),MCgroup.MCid())&&MClibraryMatches(MCtemplate.MCname(),MCsearch))MCchoices.add(MCtemplate);
             MCgenerateTemplate.getItems().setAll(MCchoices);
@@ -816,7 +942,7 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         MCpreview.getEngine().getLoadWorker().stateProperty().addListener((MCo,MCa,MCb)->{if(MCb==Worker.State.SUCCEEDED&&MCgenerationModel!=null&&Boolean.TRUE.equals(MCpreview.getEngine().executeScript("typeof window.MCstudio !== 'undefined'"))){MCgenerationReady=true;((JSObject)MCpreview.getEngine().executeScript("window")).setMember("MCjavaBridge",MCgenerationBridge);MCclientAction(()->{var MCsect=MCgenerationDocument.getDocument().getBody().getSectPr();double MCw=794,MCh=1123,MCl=72,MCr=72,MCt=72,MCd=72;if(MCsect!=null){if(MCsect.isSetPgSz()){MCw=((Number)MCsect.getPgSz().getW()).doubleValue()/15;MCh=((Number)MCsect.getPgSz().getH()).doubleValue()/15;}if(MCsect.isSetPgMar()){var MCm=MCsect.getPgMar();if(MCm.getLeft()!=null)MCl=((Number)MCm.getLeft()).doubleValue()/15;if(MCm.getRight()!=null)MCr=((Number)MCm.getRight()).doubleValue()/15;if(MCm.getTop()!=null)MCt=((Number)MCm.getTop()).doubleValue()/15;if(MCm.getBottom()!=null)MCd=((Number)MCm.getBottom()).doubleValue()/15;}}MCpreview.getEngine().executeScript("window.MCstudio.MCpaper("+MCw+","+MCh+","+MCl+","+MCt+","+MCr+","+MCd+")");MCpreview.getEngine().executeScript("window.MCstudio.MCgeneration("+MCjsonString(MCgenerationDisplayValues)+")");});}});
         GridPane MCactions=new GridPane();MCactions.setHgap(8);MCactions.setVgap(8);MCactions.getStyleClass().addAll("action-bar","generator-actions");
         for(int MCi=0;MCi<2;MCi++){ColumnConstraints MCcol=new ColumnConstraints();MCcol.setPercentWidth(50);MCactions.getColumnConstraints().add(MCcol);}
-        int MCactionIndex=0;for(Button MCaction:List.of(MCbutton("Previsualizar",this::MCmakePreview),MCbutton("Guardar DOCX",this::MCsaveGenerated),MCbutton("Guardar PDF",this::MCsavePdf),MCbutton("Abrir en Word",this::MCopenGeneratedInWord),MCbutton("Imprimir",this::MCprintGenerated))){MCaction.setGraphic(null);MCaction.setMinWidth(0);MCaction.setMaxWidth(Double.MAX_VALUE);MCaction.setWrapText(true);MCactions.add(MCaction,MCactionIndex%2,MCactionIndex/2);MCactionIndex++;}
+        int MCactionIndex=0;for(Button MCaction:List.of(MCbutton("Abrir en Word",this::MCopenGeneratedInWord),MCbutton("Imprimir",this::MCprintGenerated))){MCaction.setGraphic(null);MCaction.getStyleClass().remove("secondary-btn");MCaction.getStyleClass().add("primary-btn");MCaction.setMinWidth(0);MCaction.setMaxWidth(Double.MAX_VALUE);MCaction.setWrapText(true);MCactions.add(MCaction,MCactionIndex%2,MCactionIndex/2);MCactionIndex++;}
         MCupdateDocumentButton.setOnAction(MCe->MCclientAction(this::MCupdateClientDocumentFromGenerator));MCupdateDocumentButton.setVisible(false);MCupdateDocumentButton.setManaged(false);
         MCupdateDocumentBanner.setWrapText(true);MCupdateDocumentBanner.getStyleClass().add("client-update-banner");MCupdateDocumentBanner.setVisible(false);MCupdateDocumentBanner.setManaged(false);
         VBox MCright=new VBox(10,MCupdateDocumentBanner,new Label("DOCUMENTO"),MCpreview,MCupdateDocumentButton,MCactions);MCright.setMinWidth(0);MCright.getStyleClass().add("preview-panel");VBox.setVgrow(MCpreview,Priority.ALWAYS);
@@ -955,10 +1081,10 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         if(MCgenerateTemplate.getValue()==null)MCgeneratedForm.getChildren().setAll(new Label(MCgenerateGroup.getItems().isEmpty()?"Cree un grupo y asocie sus plantillas desde Plantillas.":"Seleccione una plantilla del grupo."));
     }
     private void MCbuildDynamicForm(){
-        MClookupDelays.values().forEach(PauseTransition::stop);MClookupDelays.clear();MCcomplementDelays.values().forEach(PauseTransition::stop);MCcomplementDelays.clear();MCcomplementMenus.values().forEach(ContextMenu::hide);MCcomplementMenus.clear();MCcomplementTargets.clear();MCactiveComplementDefinitions.clear();MCactiveComplementLinks.clear();
-        MCTemplate MCtemplate=MCgenerateTemplate.getValue();MCgeneratedBytes=null;MCgeneratedPdf=null;MCgeneratedHistoryId=0;MCgenerationReady=false;MCgenerationModel=null;if(MCgenerationDocument!=null)try{MCgenerationDocument.close();}catch(IOException MCignored){}MCgenerationDocument=null;if(!MCbatchChild)MCpreview.getEngine().loadContent("");
+        MClookupDelays.values().forEach(PauseTransition::stop);MClookupDelays.clear();MCcomplementDelays.values().forEach(PauseTransition::stop);MCcomplementDelays.clear();MCcomplementMenus.values().forEach(ContextMenu::hide);MCcomplementMenus.clear();MCcontactSelectorRefreshes.clear();MCcomplementTargets.clear();MCactiveComplementDefinitions.clear();MCactiveComplementLinks.clear();
+        MCTemplate MCtemplate=MCgenerateTemplate.getValue();if(!MCpreservingGeneration){MCgeneratedBytes=null;MCgeneratedPdf=null;MCgeneratedHistoryId=0;MCgenerationReady=false;MCgenerationModel=null;if(MCgenerationDocument!=null)try{MCgenerationDocument.close();}catch(IOException MCignored){}MCgenerationDocument=null;if(!MCbatchChild)MCpreview.getEngine().loadContent("");}
         boolean MCupdating=MCupdatingClientDocument!=null;MCupdateDocumentButton.setVisible(MCupdating);MCupdateDocumentButton.setManaged(MCupdating);MCupdateDocumentBanner.setVisible(MCupdating);MCupdateDocumentBanner.setManaged(MCupdating);if(MCupdating)MCupdateDocumentBanner.setText("Actualizando documento de "+MCclientName(MCupdatingClient)+": "+MCupdatingClientDocument.MCtitle());MCinputs.clear();MCformVariables.clear();MCformDefinitions.clear();MCmanuallyEdited.clear();MClocalValueOverrides.clear();MCgeneratedForm.getChildren().clear();
-        if(!MCbatchChild)MCresetBatchForTemplate(MCtemplate);
+        if(!MCbatchChild&&!MCpreservingGeneration)MCresetBatchForTemplate(MCtemplate);
         if(MCtemplate==null)return;
         try{
             List<MCVariable> MCvariables=MCvariablesForTemplate(MCtemplate);List<MCDefinition> MCdefinitions=MCstore.MCdefinitions();Map<String,String> MCnames=new LinkedHashMap<>();for(var MCperson:MCstore.MCpersonas(MCtemplate.MCid()))MCnames.put(MCperson.MCpersonaKey(),MCperson.MCdisplayName());
@@ -1006,7 +1132,8 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
                 else{MCgrid.add(MCfield,MCslot%2,MCslot/2);MCslot++;}MCslots.put(MCscope,MCslot);
             }
             MCconfigureComplements(MCvariables);MCaddContactSelectors(MCtemplate);if(MCindependentCard!=null)MCgeneratedForm.getChildren().add(MCindependentCard);
-            if(!MCbatchChild)MCrenderPreview(MChistoricalTemplate==null?MCtemplate.MCedited():MChistoricalTemplate);if(MCinputs.isEmpty()){Label MCmessage=new Label("Este documento no contiene variables. Puedes editar su contenido directamente en el panel del documento.");MCmessage.setWrapText(true);MCgeneratedForm.getChildren().add(MCmessage);}
+            if(!MCbatchChild&&!MCpreservingGeneration)MCrenderPreview(MChistoricalTemplate==null?MCtemplate.MCedited():MChistoricalTemplate);if(MCinputs.isEmpty()){Label MCmessage=new Label("Este documento no contiene variables. Puedes editar su contenido directamente en el panel del documento.");MCmessage.setWrapText(true);MCgeneratedForm.getChildren().add(MCmessage);}
+            MCgenerationConfiguration=MCgeneratorConfiguration();
             MCinputs.values().forEach(MCinput->{if(MCinput instanceof TextInputControl MCtext)MCtext.textProperty().addListener((MCo,MCa,MCb)->MCclientAction(this::MCrefreshGenerationValues));else if(MCinput instanceof DatePicker MCdate)MCdate.valueProperty().addListener((MCo,MCa,MCb)->MCclientAction(this::MCrefreshGenerationValues));});
         }catch(Exception MCe){MCerror(MCe);}
     }
@@ -1015,8 +1142,8 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         for(var MCentry:MCgroups.entrySet()){
             List<MCContactBinding> MCgroup=MCentry.getValue();String MCkind=MCgroup.get(0).MCkind();TextField MCsearch=new TextField();MCsearch.setPromptText("Buscar por nombre o documento");
             ComboBox<MCContact> MCchoice=new ComboBox<>();MCchoice.setPromptText("Seleccionar "+MCkind.toLowerCase());MCchoice.setMaxWidth(Double.MAX_VALUE);MCchoice.setMinWidth(0);
-            Runnable MCfilter=()->{try{String MCq=MCsearch.getText().trim().toLowerCase();MCchoice.getItems().setAll(MCdata.MCcontacts().stream().filter(MCc->MCkind.equals(MCc.MCkind())).filter(MCc->(MCc.MCgiven()+" "+MCc.MCfamily()+" "+MCc.MCnumber()).toLowerCase().contains(MCq)).toList());}catch(Exception MCex){MCerror(MCex);}};
-            MCsearch.textProperty().addListener((MCo,MCa,MCb)->MCfilter.run());MCchoice.setOnShowing(MCe->MCfilter.run());MCfilter.run();
+            Runnable MCfilter=()->{try{String MCq=MCsearch.getText().trim().toLowerCase();MCreplaceComboItems(MCchoice,MCdata.MCcontacts().stream().filter(MCc->MCkind.equals(MCc.MCkind())).filter(MCc->(MCc.MCgiven()+" "+MCc.MCfamily()+" "+MCc.MCnumber()).toLowerCase().contains(MCq)).toList(),MCContact::MCid);}catch(Exception MCex){MCerror(MCex);}};
+            MCcontactSelectorRefreshes.add(MCfilter);MCsearch.textProperty().addListener((MCo,MCa,MCb)->MCfilter.run());MCchoice.setOnShowing(MCe->MCfilter.run());MCfilter.run();
             VBox MCrow=new VBox(8,MCsearch,MCchoice,MCbutton("Usar registro",()->{MCContact MCselected=MCchoice.getValue();if(MCselected==null)return;Map<String,String> MCvalues=MCContactReuse.MCvaluesFor(MCselected,MCgroup);for(var MCmapped:MCvalues.entrySet()){Control MCtarget=MCinputs.get(MCmapped.getKey());if(MCtarget!=null)MCsetInput(MCtarget,MCmapped.getValue());else MClocalValueOverrides.put(MCmapped.getKey(),MCmapped.getValue());}MCsaved("Datos locales aplicados a "+MCentry.getKey()+"; puede editarlos antes de generar");}));
             MCgeneratedForm.getChildren().add(MClabelled("REGISTRO LOCAL · "+MCentry.getKey()+" · "+MCkind,MCrow));
         }
@@ -1088,7 +1215,7 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
     }
 
     private void MCbuildContacts(){
-        MCcontactsPage=new BorderPane();MCcontactsPage.getStyleClass().add("page");MCcontactSearch.setPromptText("Buscar nombre, documento o dirección");MCcontactSearch.textProperty().addListener((MCo,MCa,MCb)->MCrefreshContacts());MCcontactList.getSelectionModel().selectedItemProperty().addListener((MCo,MCa,MCb)->MCloadContact(MCb));
+        MCcontactsPage=new BorderPane();MCcontactsPage.getStyleClass().add("page");MCcontactSearch.setPromptText("Buscar nombre, documento o dirección");MCcontactSearch.textProperty().addListener((MCo,MCa,MCb)->MCrefreshContacts());MCcontactList.getSelectionModel().selectedItemProperty().addListener((MCo,MCa,MCb)->{if(!MCrefreshingData)MCloadContact(MCb);});
         MCtwoLineCells(MCcontactList,MCc->("Empresa".equals(MCc.MCkind())?MCc.MCgiven():MCc.MCgiven()+" "+MCc.MCfamily()),MCc->MCc.MCdocumentType()+" · "+MCc.MCnumber());
         VBox MCleft=new VBox(8,MCcontactSearch,MCcontactList,MCbutton("+ Nueva persona",this::MCnewContact),MCbutton("Eliminar cliente",this::MCdeleteContact));MCleft.getStyleClass().add("side-panel");MCfixedWidth(MCleft,320);MCuniformButtons(MCleft);VBox.setVgrow(MCcontactList,Priority.ALWAYS);MCcontactsPage.setLeft(MCleft);BorderPane.setMargin(MCleft,new Insets(0,14,0,0));
         MCcontactKind.getItems().setAll("Persona","Empresa");MCcontactKind.setValue("Persona");MCcontactKind.setOnAction(MCe->{boolean MCcompany="Empresa".equals(MCcontactKind.getValue());MCcontactFamily.setDisable(MCcompany);MCcontactDocType.setDisable(MCcompany);if(MCcompany)MCcontactDocType.setText("RUC");else if("RUC".equals(MCcontactDocType.getText()))MCcontactDocType.setText("DNI");});MCcontactRepresentatives.setPrefRowCount(2);MCcontactExtras.setPrefRowCount(3);MCcontactRepresentatives.setWrapText(true);MCcontactExtras.setWrapText(true);
@@ -1100,11 +1227,14 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         HBox MCdocumentTop=new HBox(MCupload);MCdocumentTop.getStyleClass().add("action-bar");FlowPane MCdocumentActions=new FlowPane(8,8,MCopen,MCdownload,MCgenerate,MCreplace);MCdocumentActions.getStyleClass().add("action-bar");MCclientDocumentsPane.setTop(MCdocumentTop);MCclientDocumentsPane.setCenter(MCclientDocumentList);MCclientDocumentsPane.setBottom(MCdocumentActions);
         MCclientDetailsToggle.setOnAction(MCe->{MCshowingClientDetails=!MCshowingClientDetails;MCshowClientPanel();});Region MCgap=new Region();HBox.setHgrow(MCgap,Priority.ALWAYS);HBox MCheading=new HBox(10,MCclientPanelTitle,MCgap,MCclientDetailsToggle);MCheading.setAlignment(Pos.CENTER_LEFT);MCheading.getStyleClass().add("client-panel-heading");BorderPane MCright=new BorderPane();MCright.setTop(MCheading);MCright.setCenter(MCclientDocumentsPane);MCcontactsPage.setCenter(MCright);MCnewContact();
     }
-    private void MCshowContacts(){try{MCcontactExtraChoice.getItems().setAll(MCstore.MCdefinitions().stream().filter(MCDefinition::MCbindToClient).toList());}catch(Exception MCe){MCerror(MCe);}MCrefreshContacts();MCpage("Clientes",MCcontactsPage);}
+    private void MCshowContacts(){try{MCreplaceComboItems(MCcontactExtraChoice,MCstore.MCdefinitions().stream().filter(MCDefinition::MCbindToClient).toList(),MCDefinition::MCid);}catch(Exception MCe){MCerror(MCe);}MCrefreshContacts();MCpage("Clientes",MCcontactsPage);}
     private void MCrefreshContacts(){try{
         long MCselected=MCselectedContact==null?0:MCselectedContact.MCid();String MCq=MCcontactSearch.getText().toLowerCase(Locale.ROOT);
         List<MCContact> MCcontacts=MCdata.MCfindContacts(MCq);
-        MCcontactList.getItems().setAll(MCcontacts);MCcontactList.getSelectionModel().select(MCcontacts.stream().filter(MCc->MCc.MCid()==MCselected).findFirst().orElse(MCcontacts.isEmpty()?null:MCcontacts.get(0)));
+        MCContact MCprevious=MCselectedContact;MCreplaceListItems(MCcontactList,MCcontacts,MCContact::MCid);
+        MCContact MCnext=MCcontacts.stream().filter(MCc->MCc.MCid()==MCselected).findFirst().orElse(MCcontacts.isEmpty()?null:MCcontacts.get(0));
+        boolean MCwasRefreshing=MCrefreshingData;MCrefreshingData=true;try{MCcontactList.getSelectionModel().select(MCnext);}finally{MCrefreshingData=MCwasRefreshing;}
+        if(MCnext!=null&&!MCnext.equals(MCprevious))MCloadContact(MCnext);else MCrefreshClientDocuments();
         if(MCcontacts.isEmpty())MCnewContact();
     }catch(Exception MCe){MCerror(MCe);}}
     private void MCnewContact(){MCselectedContact=null;MCcontactList.getSelectionModel().clearSelection();MCcontactKind.setValue("Persona");MCcontactGiven.clear();MCcontactFamily.clear();MCcontactDocType.setText("DNI");MCcontactNumber.clear();MCcontactAddress.clear();MCcontactRepresentatives.clear();MCcontactExtras.setText("{}");MCcontactExtraValue.clear();MCcontactExtraChoice.getSelectionModel().clearSelection();MCshowingClientDetails=true;MCshowClientPanel();}
@@ -1146,7 +1276,7 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         MCchoice.setButtonCell(new ListCell<>(){@Override protected void updateItem(MCDefinition MCdefinition,boolean MCempty){super.updateItem(MCdefinition,MCempty);setText(MCempty||MCdefinition==null?null:MCdefinition.MClabel());}});
     }
     private void MCrefreshComplements(){try{
-        List<MCDefinition> MCdefinitions=MCstore.MCdefinitions();MCcomplementChoice.getItems().setAll(MCdefinitions.stream().filter(MCd->MCselectedDefinition==null||MCd.MCid()!=MCselectedDefinition.MCid()).toList());MCcomplementLinks.getChildren().clear();
+        List<MCDefinition> MCdefinitions=MCstore.MCdefinitions();MCreplaceComboItems(MCcomplementChoice,MCdefinitions.stream().filter(MCd->MCselectedDefinition==null||MCd.MCid()!=MCselectedDefinition.MCid()).toList(),MCDefinition::MCid);MCcomplementLinks.getChildren().clear();
         if(MCselectedDefinition==null){MCcomplementLinks.getChildren().add(MCdescription("Guarde la variable para vincular complementos."));return;}
         Map<Long,MCDefinition> MCbyId=new HashMap<>();MCdefinitions.forEach(MCd->MCbyId.put(MCd.MCid(),MCd));
         for(MCDocumentStore.MCComplement MClink:MCstore.MCcomplements(MCselectedDefinition.MCid())){MCDefinition MCtarget=MCbyId.get(MClink.MCtargetDefId());if(MCtarget==null)continue;Label MClabel=new Label(MCtarget.MClabel()+(MClink.MCbidirectional()?" ↔":" →"));MClabel.setWrapText(true);MClabel.setMaxWidth(Double.MAX_VALUE);HBox.setHgrow(MClabel,Priority.ALWAYS);Button MCremove=MCbutton("Quitar",()->{try{MCstore.MCdeleteComplement(MClink.MCid());MCrefreshComplements();}catch(Exception MCe){MCerror(MCe);}});MCremove.setTooltip(new Tooltip("Quitar el vínculo con "+MCtarget.MClabel()));HBox MCrow=new HBox(5,MClabel,MCremove);MCrow.setAlignment(Pos.CENTER_LEFT);MCcomplementLinks.getChildren().add(MCrow);}
@@ -1238,16 +1368,17 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         }
     }
     private void MCbuildApi(){
-        MCapiPage=new BorderPane();MCapiPage.getStyleClass().add("page");MCapiToken.setPromptText("Clave nueva o de reemplazo");MCapiType.getItems().setAll("DNI","RUC");MCapiType.setValue("DNI");MCapiNumber.setPromptText("Número a consultar");MCcredentialProvider.getItems().setAll("Factiliza","APIsPERU");MCcredentialProvider.setValue("Factiliza");MCcredentialName.setPromptText("Nombre de la credencial");MCcredentialList.setPrefHeight(150);MCcredentialList.setMinHeight(110);MCtwoLineCells(MCcredentialList,MCApiCredentialStore.MCCredential::MCname,MCc->MCc.MCprovider()+" · "+MCc.MCstatus());MCcredentialList.getSelectionModel().selectedItemProperty().addListener((MCo,MCa,MCb)->MCloadCredential(MCb));MCcredentialStats.setWrapText(true);
+        MCapiPage=new BorderPane();MCapiPage.getStyleClass().add("page");MCapiToken.setPromptText("Clave nueva o de reemplazo");MCapiType.getItems().setAll("DNI","RUC");MCapiType.setValue("DNI");MCapiNumber.setPromptText("Número a consultar");MCcredentialProvider.getItems().setAll("Factiliza","APIsPERU");MCcredentialProvider.setValue("Factiliza");MCcredentialName.setPromptText("Nombre de la credencial");MCcredentialList.setPrefHeight(150);MCcredentialList.setMinHeight(110);MCtwoLineCells(MCcredentialList,MCApiCredentialStore.MCCredential::MCname,MCc->MCc.MCprovider()+" · "+MCc.MCstatus());MCcredentialList.getSelectionModel().selectedItemProperty().addListener((MCo,MCa,MCb)->{if(!MCrefreshingData)MCloadCredential(MCb);});MCcredentialStats.setWrapText(true);
         VBox MCmanager=new VBox(10,new Label("CREDENCIALES LOCALES"),MCcredentialList,MCbutton("+ Nueva credencial",this::MCnewCredential),MClabelled("Nombre",MCcredentialName),MClabelled("Proveedor",MCcredentialProvider),MClabelled("Clave API",MCapiToken),MCcredentialEnabled,MCbutton("Guardar credencial",this::MCsaveCredential),MCbutton("Eliminar credencial",this::MCdeleteCredential),MCcredentialStats);MCmanager.getStyleClass().add("side-panel");MCuniformButtons(MCmanager);ScrollPane MCmanagerScroll=MCscrolling(MCmanager);MCfixedWidth(MCmanagerScroll,380);MCapiPage.setLeft(MCmanagerScroll);BorderPane.setMargin(MCmanagerScroll,new Insets(0,14,0,0));
         GridPane MCquery=MCtwoColumns();MCquery.add(MClabelled("Documento",MCapiType),0,0);MCquery.add(MClabelled("Número",MCapiNumber),1,0);
         FlowPane MCactions=new FlowPane(8,6,MCbutton("Consultar",()->MCrunApiQuery(MCapiType.getValue(),MCapiNumber.getText(),null,this::MCshowApiResult)),MCbutton("Probar seleccionada",()->{MCApiCredentialStore.MCCredential MCc=MCcredentialList.getSelectionModel().getSelectedItem();if(MCc==null)throw new IllegalArgumentException("Seleccione una credencial.");MCrunApiQuery(MCapiType.getValue(),MCapiNumber.getText(),MCc.MCid(),this::MCshowApiResult);}));
         MCapiState.setWrapText(true);MCapiSaved.setWrapText(true);MCapiSaved.getStyleClass().add("automatic-save");VBox MCcontent=new VBox(14,new Label("CONSULTA DNI / RUC"),MCquery,MCactions,MCapiState,MCapiSaved,MCapiResultBox);MCcontent.getStyleClass().add("catalog-form");MCapiPage.setCenter(MCscrolling(MCcontent));MCrefreshCredentialList();MCnewCredential();
     }
     private void MCshowApi(){MCrefreshCredentialList();MCpage("Conexiones API",MCapiPage);MCapiState.setText(MCcredentialList.getItems().isEmpty()?"Sin credenciales · El sistema funciona sin conexión":"Consultas opcionales · Selección automática de proveedor");}
-    private void MCrefreshCredentialList(){try{long MCid=MCcredentialList.getSelectionModel().getSelectedItem()==null?0:MCcredentialList.getSelectionModel().getSelectedItem().MCid();MCcredentialList.getItems().setAll(MCcredentials.MCcredentials());if(MCid>0)MCcredentialList.getSelectionModel().select(MCcredentialList.getItems().stream().filter(MCc->MCc.MCid()==MCid).findFirst().orElse(null));}catch(Exception MCe){MCerror(MCe);}}
+    private void MCrefreshCredentialList(){try{long MCid=MCcredentialList.getSelectionModel().getSelectedItem()==null?0:MCcredentialList.getSelectionModel().getSelectedItem().MCid();MCreplaceListItems(MCcredentialList,MCcredentials.MCcredentials(),MCApiCredentialStore.MCCredential::MCid);if(MCid>0)MCcredentialList.getSelectionModel().select(MCcredentialList.getItems().stream().filter(MCc->MCc.MCid()==MCid).findFirst().orElse(null));MCApiCredentialStore.MCCredential MCfresh=MCcredentialList.getSelectionModel().getSelectedItem();if(MCfresh!=null)MCcredentialStatistics(MCfresh);}catch(Exception MCe){MCerror(MCe);}}
     private void MCnewCredential(){MCcredentialList.getSelectionModel().clearSelection();MCcredentialName.clear();MCcredentialProvider.setDisable(false);MCcredentialProvider.setValue("Factiliza");MCapiToken.clear();MCcredentialEnabled.setSelected(true);MCcredentialStats.setText("Sin credencial seleccionada");}
-    private void MCloadCredential(MCApiCredentialStore.MCCredential MCc){if(MCc==null)return;MCcredentialName.setText(MCc.MCname());MCcredentialProvider.setValue(MCc.MCprovider());MCcredentialProvider.setDisable(true);MCapiToken.clear();MCcredentialEnabled.setSelected(MCc.MCenabled());MCcredentialStats.setText("Registrada: "+MCc.MCcreatedAt()+"\nMes actual: "+MCc.MCrequests()+" solicitudes · "+MCc.MCsuccesses()+" correctas · "+MCc.MCfailures()+" fallidas\nÚltimo uso: "+(MCc.MClastUsed()==null?"ninguno":MCc.MClastUsed())+"\nEstado: "+MCc.MCstatus());}
+    private void MCloadCredential(MCApiCredentialStore.MCCredential MCc){if(MCc==null)return;MCcredentialName.setText(MCc.MCname());MCcredentialProvider.setValue(MCc.MCprovider());MCcredentialProvider.setDisable(true);MCapiToken.clear();MCcredentialEnabled.setSelected(MCc.MCenabled());MCcredentialStatistics(MCc);}
+    private void MCcredentialStatistics(MCApiCredentialStore.MCCredential MCc){MCcredentialStats.setText("Registrada: "+MCc.MCcreatedAt()+"\nMes actual: "+MCc.MCrequests()+" solicitudes · "+MCc.MCsuccesses()+" correctas · "+MCc.MCfailures()+" fallidas\nÚltimo uso: "+(MCc.MClastUsed()==null?"ninguno":MCc.MClastUsed())+"\nEstado: "+MCc.MCstatus());}
     private void MCsaveCredential(){try{MCApiCredentialStore.MCCredential MCcurrent=MCcredentialList.getSelectionModel().getSelectedItem();if(MCcurrent==null){MCApiCredentialStore.MCCredential MCadded=MCcredentials.MCadd(MCcredentialName.getText(),MCcredentialProvider.getValue(),MCapiToken.getText());MCcredentials.MCenabled(MCadded.MCid(),MCcredentialEnabled.isSelected());MCrefreshCredentialList();MCcredentialList.getSelectionModel().select(MCcredentialList.getItems().stream().filter(MCc->MCc.MCid()==MCadded.MCid()).findFirst().orElse(null));}else{MCcredentials.MCrename(MCcurrent.MCid(),MCcredentialName.getText());MCcredentials.MCenabled(MCcurrent.MCid(),MCcredentialEnabled.isSelected());if(!MCapiToken.getText().isBlank())MCcredentials.MCreplace(MCcurrent.MCid(),MCapiToken.getText());MCrefreshCredentialList();}MCapiToken.clear();MCsaved("Credencial guardada localmente");}catch(Exception MCe){MCerror(MCe);}}
     private void MCdeleteCredential(){MCApiCredentialStore.MCCredential MCc=MCcredentialList.getSelectionModel().getSelectedItem();if(MCc==null)return;if(new Alert(Alert.AlertType.CONFIRMATION,"¿Eliminar la credencial '"+MCc.MCname()+"'? Los documentos y datos locales permanecerán intactos.",ButtonType.YES,ButtonType.CANCEL).showAndWait().orElse(ButtonType.CANCEL)!=ButtonType.YES)return;try{MCcredentials.MCdelete(MCc.MCid());MCrefreshCredentialList();MCnewCredential();MCsaved("Credencial eliminada; evidencia no sensible conservada");}catch(Exception MCe){MCerror(MCe);}}
     private void MCrunApiQuery(String MCtype,String MCnumber,Long MCcredentialId,java.util.function.Consumer<MCLookupRouter.MCResult> MConSuccess){
@@ -1268,7 +1399,7 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         MCapiResultBox.getChildren().addAll(MCdescription("Proveedor: "+MCresult.MCprovider()),MCgrid);MCapiSaved.setText("✓ Guardado automáticamente en Clientes");MCsaved("Consulta completada · Cliente guardado automáticamente");
     }
 
-    private void MCrefreshMappings(){MCTemplate MCt=MCmapTemplate.getValue();try{if(MCt==null){MCmapSource.getItems().clear();MCmapTarget.getItems().clear();MCmappingList.getItems().clear();return;}List<MCVariable> MCvars=MCstore.MCvariables(MCt.MCid());MCmapSource.getItems().setAll(MCvars.stream().filter(MCv->MCv.MCtype().equals("DNI")||MCv.MCtype().equals("RUC")).toList());MCmapTarget.getItems().setAll(MCvars);MCmappingList.getItems().setAll(MCdata.MCmappings(MCt.MCid()));}catch(Exception MCe){MCerror(MCe);}}
+    private void MCrefreshMappings(){MCTemplate MCt=MCmapTemplate.getValue();try{if(MCt==null){MCmapSource.getItems().clear();MCmapTarget.getItems().clear();MCmappingList.getItems().clear();return;}List<MCVariable> MCvars=MCstore.MCvariables(MCt.MCid());MCreplaceComboItems(MCmapSource,MCvars.stream().filter(MCv->MCv.MCtype().equals("DNI")||MCv.MCtype().equals("RUC")).toList(),MCVariable::MCid);MCreplaceComboItems(MCmapTarget,MCvars,MCVariable::MCid);MCreplaceListItems(MCmappingList,MCdata.MCmappings(MCt.MCid()),MCMapping::MCid);}catch(Exception MCe){MCerror(MCe);}}
     private void MCrefreshApiFieldChoices(){MCVariable MCsource=MCmapSource.getValue();if(MCsource==null)return;if(MCsource.MCtype().equals("DNI"))MCmapApiField.getItems().setAll("numero","nombres","apellido_paterno","apellido_materno","nombre_completo","direccion","direccion_completa","departamento","provincia","distrito");else MCmapApiField.getItems().setAll("numero","nombre_o_razon_social","direccion","direccion_completa","tipo_contribuyente","estado","condicion","departamento","provincia","distrito");}
     private void MCsaveMapping(){MCTemplate MCt=MCmapTemplate.getValue();MCVariable MCsource=MCmapSource.getValue(),MCtarget=MCmapTarget.getValue();String MCfield=MCmapApiField.getValue();if(MCt==null||MCsource==null||MCtarget==null||MCfield==null||MCfield.isBlank())throw new IllegalArgumentException("Seleccione plantilla, origen, dato y destino.");try{MCdata.MCsaveMapping(new MCMapping(0,MCt.MCid(),MCsource.MCkey(),MCfield.trim(),MCtarget.MCkey()));MCrefreshMappings();MCsaved("Correspondencia guardada");}catch(Exception MCe){MCerror(MCe);}}
     private void MCdeleteMapping(){MCMapping MCm=MCmappingList.getSelectionModel().getSelectedItem();if(MCm==null)return;try{MCdata.MCdeleteMapping(MCm.MCid());MCrefreshMappings();MCsaved("Correspondencia eliminada");}catch(Exception MCe){MCerror(MCe);}}
@@ -1340,7 +1471,7 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         VBox MCdetail=new VBox(18,new Label("DOCUMENTO SELECCIONADO"),MCsummary,MCactions);MCdetail.getStyleClass().add("catalog-form");MChistoryPage.setCenter(MCscrolling(MCdetail));
     }
     private void MCshowHistory(){MCrefreshHistory();MCpage("Historial",MChistoryPage);}
-    private void MCrefreshHistory(){try{String MCq=MChistorySearch.getText().toLowerCase();String MCdate=MChistoryDate.getValue()==null?null:MChistoryDate.getValue().toString();MChistoryList.getItems().setAll(MCdata.MChistory().stream().filter(MCh->(MCh.MCtitle()+" "+MCh.MCgeneratedAt()).toLowerCase().contains(MCq)).filter(MCh->MCdate==null||MCh.MCgeneratedAt().startsWith(MCdate)).toList());}catch(Exception MCe){MCerror(MCe);}}
+    private void MCrefreshHistory(){try{String MCq=MChistorySearch.getText().toLowerCase();String MCdate=MChistoryDate.getValue()==null?null:MChistoryDate.getValue().toString();MCreplaceListItems(MChistoryList,MCdata.MChistory().stream().filter(MCh->(MCh.MCtitle()+" "+MCh.MCgeneratedAt()).toLowerCase().contains(MCq)).filter(MCh->MCdate==null||MCh.MCgeneratedAt().startsWith(MCdate)).toList(),MCHistory::MCid);}catch(Exception MCe){MCerror(MCe);}}
     private MCHistory MCselectedHistory(){MCHistory MCh=MChistoryList.getSelectionModel().getSelectedItem();if(MCh==null)throw new IllegalArgumentException("Seleccione un documento del historial.");return MCh;}
     private void MCopenHistory(){try{MCHistory MCh=MCselectedHistory();Path MCdir=MCstore.MCdirectory().resolve("history-files");Files.createDirectories(MCdir);Path MCpath=MCdir.resolve("documento-"+MCh.MCid()+".docx");Files.write(MCpath,MCh.MCdocx());if(!Desktop.isDesktopSupported())throw new IllegalStateException("No hay aplicación asociada a DOCX en este equipo.");Desktop.getDesktop().open(MCpath.toFile());MCsaved("Abriendo DOCX conservado en el historial");}catch(Exception MCe){MCerror(MCe);}}
     private void MCduplicateHistory(){try{MCHistory MCh=MCselectedHistory();MCdata.MCsaveHistory(new MCHistory(0,MCh.MCtitle()+" (copia)",MCh.MCtemplateId(),MCh.MCtemplateVersion(),null,MCh.MCvaluesJson(),null,null,MCh.MCdocx(),MCh.MCpdf()));MCrefreshHistory();MCsaved("Registro duplicado");}catch(Exception MCe){MCerror(MCe);}}
@@ -1374,12 +1505,13 @@ public void MCmarkDirty(){Platform.runLater(()->{MCdirty=true;MCupdateEditorSave
         MCupdateGenerationModes();
         VBox MCcontent=new VBox(14,MCgodCard,MCimporting,MCtemplates,MCclients);MCcontent.setFillWidth(true);MCsettingsPage.setCenter(MCscrolling(MCcontent));
     }
-    private void MCshowSettings(){try{
+    private void MCshowSettings(){MCrefreshTransferChoices();MCpage("Configuración y respaldos",MCsettingsPage);}
+    private void MCrefreshTransferChoices(){try{
         MCTemplate MCselected=MCexportTemplate.getValue();MCTemplateGroup MCgroup=MCexportGroup.getValue();MCexportTemplate.getItems().setAll(MCstore.MCtemplates());MCexportGroup.getItems().setAll(MCstore.MCgroups());
         MCexportTemplate.getSelectionModel().select(MCexportTemplate.getItems().stream().filter(MCt->MCselected!=null&&MCt.MCid()==MCselected.MCid()).findFirst().orElse(null));
         MCexportGroup.getSelectionModel().select(MCexportGroup.getItems().stream().filter(MCg->MCgroup!=null&&MCg.MCid()==MCgroup.MCid()).findFirst().orElse(null));
         if(MCexportTemplate.getValue()==null)MCexportTemplate.getSelectionModel().selectFirst();if(MCexportGroup.getValue()==null)MCexportGroup.getSelectionModel().selectFirst();
-    }catch(Exception MCe){MCerror(MCe);}MCpage("Configuración y respaldos",MCsettingsPage);}
+    }catch(Exception MCe){MCerror(MCe);}}
     private void MCexportConfig(){try{
         Collection<Long> MCids=null;
         if("Solo una plantilla".equals(MCexportScope.getValue())){if(MCexportTemplate.getValue()==null)throw new IllegalArgumentException("Seleccione una plantilla.");MCids=List.of(MCexportTemplate.getValue().MCid());}

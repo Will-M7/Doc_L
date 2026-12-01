@@ -29,14 +29,21 @@ public final class MCStudioTransfer {
     }
     private static final ObjectMapper MCJSON=new ObjectMapper();
     private static final byte[] MCMAGIC="DSBK1".getBytes(StandardCharsets.US_ASCII),MCMAGIC_V2="DSBK2".getBytes(StandardCharsets.US_ASCII);
+    private final MCDataChanges MCchanges;
     private final MCDocumentStore MCstore;private final MCStudioData MCdata;
-    public MCStudioTransfer(MCDocumentStore MCstore,MCStudioData MCdata){this.MCstore=MCstore;this.MCdata=MCdata;}
+    public MCStudioTransfer(MCDocumentStore MCstore,MCStudioData MCdata){MCchanges=MCDataChanges.forDirectory(MCstore.MCdirectory());this.MCstore=MCstore;this.MCdata=MCdata;}
 
     public void MCexportConfiguration(Path MCdestination)throws Exception{
+        MCchanges.write("backups", () -> { MCexportConfigurationWrite(MCdestination); return null; });
+    }
+    private void MCexportConfigurationWrite(Path MCdestination)throws Exception{
         MCexportConfiguration(MCdestination,null);
     }
 
     public void MCexportConfiguration(Path MCdestination,Collection<Long> MCtemplateIds)throws Exception{
+        MCchanges.write("backups", () -> { MCexportConfigurationWrite(MCdestination,MCtemplateIds); return null; });
+    }
+    private void MCexportConfigurationWrite(Path MCdestination,Collection<Long> MCtemplateIds)throws Exception{
         List<MCTemplate> MCall=MCstore.MCtemplates();
         List<MCTemplate> MCtargets=MCtemplateIds==null?MCall:MCall.stream().filter(MCt->MCtemplateIds.contains(MCt.MCid())).toList();
         Set<Long> MCtargetIds=new HashSet<>();for(MCTemplate MCt:MCtargets)MCtargetIds.add(MCt.MCid());
@@ -109,6 +116,9 @@ public final class MCStudioTransfer {
     }
 
     public void MCexportClients(Path MCdestination)throws Exception{
+        MCchanges.write("backups", () -> { MCexportClientsWrite(MCdestination); return null; });
+    }
+    private void MCexportClientsWrite(Path MCdestination)throws Exception{
         ObjectNode MCroot=MCJSON.createObjectNode();
         MCroot.put("format","document-studio-clients");
         MCroot.put("version",1);
@@ -132,6 +142,9 @@ public final class MCStudioTransfer {
     }
 
     public MCImportResult MCimportConfiguration(Path MCsource,MCConflict MCconflict)throws Exception{
+        return MCchanges.write("backups", () -> MCimportConfigurationWrite(MCsource,MCconflict));
+    }
+    private MCImportResult MCimportConfigurationWrite(Path MCsource,MCConflict MCconflict)throws Exception{
         Map<String,byte[]> MCentriesByName=new HashMap<>();
         long MCtotal=0;
         try(ZipInputStream MCzip=new ZipInputStream(Files.newInputStream(MCsource))){
@@ -281,6 +294,9 @@ public final class MCStudioTransfer {
     }
 
     public void MCbackup(Path MCdestination,char[] MCpassword)throws Exception{
+        MCchanges.write("backups", () -> { MCbackupWrite(MCdestination,MCpassword); return null; });
+    }
+    private void MCbackupWrite(Path MCdestination,char[] MCpassword)throws Exception{
         try{
             if(MCpassword.length<8)throw new IllegalArgumentException("La contraseña debe tener al menos 8 caracteres.");
             byte[] MCpayload=Files.readAllBytes(MCdata.MCdatabase());
@@ -290,6 +306,9 @@ public final class MCStudioTransfer {
         }finally{Arrays.fill(MCpassword,'\0');}
     }
     public void MCrestore(Path MCsource,char[] MCpassword)throws Exception{
+        MCchanges.write("backups", () -> { MCrestoreWrite(MCsource,MCpassword); return null; });
+    }
+    private void MCrestoreWrite(Path MCsource,char[] MCpassword)throws Exception{
         try{
             byte[] MCall=Files.readAllBytes(MCsource);if(MCall.length<45)throw new IOException("Respaldo inválido.");boolean MCv2=Arrays.equals(Arrays.copyOfRange(MCall,0,5),MCMAGIC_V2);if(!MCv2&&!Arrays.equals(Arrays.copyOfRange(MCall,0,5),MCMAGIC))throw new IOException("Respaldo inválido.");
             byte[] MCsalt=Arrays.copyOfRange(MCall,5,21),MCiv=Arrays.copyOfRange(MCall,21,33);Cipher MCcipher=Cipher.getInstance("AES/GCM/NoPadding");MCcipher.init(Cipher.DECRYPT_MODE,MCkey(MCpassword,MCsalt),new GCMParameterSpec(128,MCiv));byte[] MCdecrypted=MCcipher.doFinal(MCall,33,MCall.length-33);
