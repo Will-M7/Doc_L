@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<job id="NormalizeInstallerLicense">
+  <script language="JScript"><![CDATA[
+// jpackage 21 converts a UTF-8 BOM and non-Latin-1 characters to the invalid
+// RTF control \udN?. Normalize only its temporary RTF; keep the source intact.
+var files = new ActiveXObject("Scripting.FileSystemObject");
+var environment = new ActiveXObject("WScript.Shell").Environment("PROCESS");
+var imageDirectory = environment("JpAppImageDir");
+if (!imageDirectory) throw new Error("Falta JpAppImageDir.");
+var temporaryDirectory = files.GetParentFolderName(files.GetParentFolderName(imageDirectory));
+var licenseFile = files.BuildPath(files.BuildPath(temporaryDirectory, "config"), "TERMINOS_Y_CONDICIONES.txt");
+var input = files.OpenTextFile(licenseFile, 1, false, 0);
+var rtf;
+try { rtf = input.ReadAll(); } finally { input.Close(); }
+if (rtf.indexOf("{\\rtf1") !== 0) throw new Error("La licencia temporal no es RTF.");
+rtf = rtf.replace(/\\ud65279\?/g, "");
+rtf = rtf.replace(/\\ud(\d+)\?/g, function (match, code) {
+    var value = Number(code);
+    return "\\u" + (value > 32767 ? value - 65536 : value) + "?";
+});
+var output = files.CreateTextFile(licenseFile, true, false);
+try { output.Write(rtf); } finally { output.Close(); }
+WScript.Echo("Licencia RTF normalizada para WiX; fuente UTF-8 BOM/CRLF conservada.");
+  ]]></script>
+</job>

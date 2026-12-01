@@ -60,6 +60,7 @@ jpackage --type exe ^
   --description "Sistema de gestion, edicion y generacion automatizada de documentos Word y PDF" ^
   --copyright "Copyright (c) 2026 Estudio Documental" ^
   --license-file "installer\TERMINOS_Y_CONDICIONES.txt" ^
+  --resource-dir "installer\resources" ^
   --icon "installer\estudio-documental.ico" ^
   --app-image "%PACKAGE_WORK%\portable\Estudio Documental" --dest dist ^
   --temp "%PACKAGE_WORK%\installer-temp" ^
