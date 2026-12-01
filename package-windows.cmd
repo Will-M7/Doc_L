@@ -16,12 +16,13 @@ if not "%JPACKAGE_MAJOR%"=="21" (
   exit /b 1
 )
 
-set "APP_VERSION=1.2.0"
+set "APP_VERSION=1.3.0"
 if not "%~1"=="" set "APP_VERSION=%~1"
 set "PACKAGE_WORK=%CD%\target\windows-package-%RANDOM%-%RANDOM%"
 set "PACKAGE_INPUT=%PACKAGE_WORK%\input"
 set "PORTABLE=%CD%\dist\EstudioDocumental-%APP_VERSION%-windows-x64.zip"
-set "INSTALLER=%CD%\dist\EstudioDocumental-%APP_VERSION%.exe"
+set "INSTALLER=%CD%\dist\Estudio-Documental-%APP_VERSION%-Setup.exe"
+set "APP_NAME=Estudio Documental"
 if exist "%INSTALLER%" (
   echo El instalador ya existe. Se conserva sin reemplazar: %INSTALLER%
   exit /b 1
@@ -30,6 +31,8 @@ if exist "%PORTABLE%" (
   echo El paquete ya existe. Se conserva sin reemplazar: %PORTABLE%
   exit /b 1
 )
+if not exist "installer\TERMINOS_Y_CONDICIONES.txt" exit /b 1
+if not exist "installer\estudio-documental.ico" exit /b 1
 mkdir "%PACKAGE_INPUT%"
 call mvnw.cmd -DskipTests package org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies -DincludeScope=runtime "-DoutputDirectory=%PACKAGE_INPUT%"
 if errorlevel 1 exit /b 1
@@ -38,11 +41,33 @@ copy /Y target\estudio-documental-%APP_VERSION%.jar.original "%PACKAGE_INPUT%\st
 if errorlevel 1 exit /b 1
 
 if not exist dist mkdir dist
-jpackage --type app-image --name EstudioDocumental --app-version "%APP_VERSION%" --input "%PACKAGE_INPUT%" --dest "%PACKAGE_WORK%\portable" --main-jar studio.jar --main-class com.ejemplo.crudpersona.MCLauncher --icon img\logo.ico
+rem The non-modular launcher and default jlink runtime retain the tested JavaFX/JVM setup.
+jpackage --type app-image ^
+  --name "%APP_NAME%" --app-version "%APP_VERSION%" ^
+  --vendor "Estudio Documental" ^
+  --description "Sistema de gestion, edicion y generacion automatizada de documentos Word y PDF" ^
+  --copyright "Copyright (c) 2026 Estudio Documental" ^
+  --input "%PACKAGE_INPUT%" --dest "%PACKAGE_WORK%\portable" ^
+  --main-jar studio.jar --main-class com.ejemplo.crudpersona.MCLauncher ^
+  --icon "installer\estudio-documental.ico"
 if errorlevel 1 exit /b 1
-powershell.exe -NoProfile -Command "Compress-Archive -LiteralPath (Join-Path $env:PACKAGE_WORK 'portable\EstudioDocumental') -DestinationPath $env:PORTABLE -ErrorAction Stop"
+powershell.exe -NoProfile -Command "Compress-Archive -LiteralPath (Join-Path $env:PACKAGE_WORK 'portable\Estudio Documental') -DestinationPath $env:PORTABLE -ErrorAction Stop"
 if errorlevel 1 exit /b 1
-jpackage --type exe --name EstudioDocumental --app-version "%APP_VERSION%" --app-image "%PACKAGE_WORK%\portable\EstudioDocumental" --dest dist --win-menu --win-shortcut --win-per-user-install --win-upgrade-uuid 676b482e-3b89-431a-820f-ae9b043f7e2c
+rem Without --win-per-user-install, jpackage installs system-wide under Program Files.
+jpackage --type exe ^
+  --name "%APP_NAME%" --app-version "%APP_VERSION%" ^
+  --vendor "Estudio Documental" ^
+  --description "Sistema de gestion, edicion y generacion automatizada de documentos Word y PDF" ^
+  --copyright "Copyright (c) 2026 Estudio Documental" ^
+  --license-file "installer\TERMINOS_Y_CONDICIONES.txt" ^
+  --icon "installer\estudio-documental.ico" ^
+  --app-image "%PACKAGE_WORK%\portable\Estudio Documental" --dest dist ^
+  --temp "%PACKAGE_WORK%\installer-temp" ^
+  --install-dir "Estudio Documental" --win-dir-chooser ^
+  --win-menu --win-menu-group "Estudio Documental" --win-shortcut ^
+  --win-upgrade-uuid "7e4c8a12-3f9b-4d6e-9a21-8c5f1b4e2d90"
+if errorlevel 1 exit /b 1
+move "dist\Estudio Documental-%APP_VERSION%.exe" "%INSTALLER%" >nul
 if errorlevel 1 exit /b 1
 
 if not exist "%INSTALLER%" exit /b 1

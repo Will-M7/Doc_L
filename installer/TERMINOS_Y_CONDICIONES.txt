@@ -1,0 +1,35 @@
+﻿ESTUDIO DOCUMENTAL
+TÉRMINOS Y CONDICIONES DE USO
+Versión 1.3.0 — 1 de diciembre de 2026
+
+1. ACEPTACIÓN
+Lea estas condiciones antes de instalar Estudio Documental. Al aceptar los términos en el asistente e instalar o utilizar el programa, acepta estas condiciones. Si no está de acuerdo, cancele la instalación y no utilice el software.
+
+2. LICENCIA DE USO DEL SOFTWARE DE ESCRITORIO
+Los titulares de Estudio Documental le conceden una licencia no exclusiva para instalar y utilizar esta aplicación de escritorio en equipos bajo su control, con fines personales, profesionales o de organización documental lícitos. Puede conservar las copias necesarias para instalación y respaldo. Esta licencia de uso no transfiere la titularidad del software, sus marcas ni su documentación.
+No elimine avisos de autoría ni presente el programa como obra propia. La distribución comercial, sublicencia o uso de marcas requiere autorización de sus titulares, salvo los derechos reconocidos por las licencias de componentes de terceros o por las normas aplicables.
+
+3. FUNCIONAMIENTO LOCAL Y RESPALDOS
+La gestión de plantillas, variables, clientes, documentos e historial funciona localmente y puede utilizarse sin conexión a Internet. Los datos de trabajo se guardan en el equipo del usuario. Las consultas a servicios externos y la descarga de actualizaciones sí pueden requerir conexión.
+El usuario administra sus equipos, permisos de acceso y archivos. Es responsable de realizar respaldos periódicos y comprobar su restauración, especialmente antes de actualizar, cambiar de equipo o modificar el almacenamiento local. Conserve las contraseñas de los respaldos en un lugar seguro. La instalación del programa no sustituye una política de copias de seguridad ni garantiza la recuperación de datos perdidos.
+
+4. SERVICIOS Y APIs EXTERNAS OPCIONALES
+El uso de APIs de terceros es opcional y está sujeto a las condiciones, disponibilidad, límites, precios y políticas del proveedor correspondiente. Estudio Documental no controla esos servicios ni garantiza la exactitud o continuidad de sus respuestas.
+Cuando solicita una consulta externa, los datos necesarios para esa consulta, como el número de documento, se envían al proveedor seleccionado. Utilice estos servicios solo cuando cuente con una base legítima y las autorizaciones que correspondan para tratar esos datos. Revise las respuestas antes de incorporarlas a sus documentos.
+
+5. CLAVES API, SEGURIDAD Y DATOS
+El usuario debe obtener y custodiar sus propias claves API y proteger el acceso al equipo y a sus datos locales. No comparta claves, archivos de configuración sensibles ni credenciales en repositorios, mensajes públicos o documentos. Si sospecha una exposición, revoque o sustituya la clave ante el proveedor.
+El usuario conserva la responsabilidad sobre los datos que introduce, consulta, importa, exporta o comparte y sobre el cumplimiento de las obligaciones de privacidad y confidencialidad aplicables. Verifique los destinatarios y el contenido antes de enviar documentos o respaldos.
+
+6. REVISIÓN DE DOCUMENTOS Y LIMITACIÓN DE RESPONSABILIDAD
+La aplicación facilita la edición y generación de documentos; no sustituye la revisión profesional del contenido ni garantiza su validez para un trámite, contrato o finalidad concreta. Revise nombres, fechas, importes, datos obtenidos de APIs, formato y contenido antes de imprimir, firmar o presentar un documento.
+En la medida permitida por las normas aplicables, el software se proporciona según su disponibilidad y sin garantía de funcionamiento ininterrumpido, ausencia absoluta de errores o adecuación a una finalidad particular. Los titulares no responden por daños indirectos o pérdidas derivadas de uso indebido, datos incorrectos, fallos de servicios externos o falta de respaldo atribuibles al usuario. Esta cláusula no excluye responsabilidad que legalmente no pueda excluirse ni limita derechos irrenunciables del usuario.
+
+7. PROPIEDAD INTELECTUAL Y COMPONENTES DE TERCEROS
+El software, la identidad gráfica y la documentación de Estudio Documental pertenecen a sus respectivos titulares. Los documentos, datos y plantillas aportados por el usuario mantienen su titularidad y condiciones de uso originales; el usuario debe contar con los derechos o permisos necesarios para utilizarlos.
+La aplicación incluye componentes de terceros sujetos a sus propias licencias. Sus avisos y licencias se conservan en la distribución y en el entorno de ejecución incluido. En caso de conflicto respecto de un componente de terceros, prevalece su licencia para ese componente. Estas condiciones no restringen los derechos que esas licencias reconozcan.
+
+8. ACTUALIZACIONES Y FIN DE USO
+Las futuras versiones pueden incorporar cambios y condiciones actualizadas, que se presentarán cuando corresponda. Puede dejar de utilizar y desinstalar Estudio Documental en cualquier momento. La desinstalación del programa no sustituye el respaldo, archivo o eliminación responsable de sus datos de trabajo.
+
+© 2026 Estudio Documental. Se respetan los derechos de los respectivos titulares y las licencias de terceros.

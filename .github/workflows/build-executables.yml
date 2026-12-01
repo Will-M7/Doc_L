@@ -9,7 +9,12 @@ on:
         description: Nueva versión que coincide con pom.xml
         required: true
         type: string
-        default: v1.2.0
+        default: v1.3.0
+      publish:
+        description: Publicar Release (desactivar para validar antes de crear el tag)
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,30 +60,20 @@ jobs:
           $candle.DirectoryName | Out-File $env:GITHUB_PATH -Append -Encoding utf8
       - name: Test on Windows
         shell: cmd
-        run: mvnw.cmd clean test
+        run: .\mvnw.cmd clean test
       - name: Build installer and portable
         shell: cmd
         run: package-windows.cmd %APP_VERSION%
-      - name: Verify Windows installer
+      - name: Install, launch and uninstall Windows Setup
         shell: pwsh
-        run: |
-          $installer = Get-Item "dist/EstudioDocumental-$env:APP_VERSION.exe" -ErrorAction Stop
-          if ($installer.Length -eq 0) { throw 'El instalador está vacío' }
-      - name: Smoke test packaged Windows launcher
-        shell: pwsh
-        run: |
-          $launcher = Get-ChildItem 'target\windows-package-*\portable\EstudioDocumental\EstudioDocumental.exe' | Select-Object -First 1
-          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'ed-smoke-appdata'
-          $env:JAVA_TOOL_OPTIONS = '-Dprism.order=sw'
-          $process = Start-Process -FilePath $launcher.FullName -PassThru
-          try {
-            Start-Sleep -Seconds 8
-            if ($process.HasExited) { throw 'El ejecutable terminó antes de abrir la aplicación' }
-            python -c "import os,sqlite3,pathlib; p=pathlib.Path(os.environ['APPDATA'])/'DocumentStudio'/'studio.db'; c=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True); assert c.execute('SELECT COUNT(*) FROM variable_definition').fetchone()[0]==48; assert c.execute('SELECT COUNT(*) FROM api_credential').fetchone()[0]==0"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if (-not $process.HasExited) { Stop-Process -Id $process.Id }
-          }
+        run: ./scripts/test-windows-installer.ps1 -Version $env:APP_VERSION
+      - name: Windows installation validation logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-install-validation
+          path: target/windows-install-test/*
+          if-no-files-found: warn
       - name: Checksums
         shell: pwsh
         run: |
@@ -131,6 +126,7 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: github.event_name == 'push' || inputs.publish
     name: Publish new release assets
     needs: [windows, linux]
     runs-on: ubuntu-latest
@@ -154,10 +150,11 @@ jobs:
             git fetch origin "refs/tags/$RELEASE_TAG"
             test "$(git rev-list -n 1 FETCH_HEAD)" = "$GITHUB_SHA"
           fi
-          test -s "dist/EstudioDocumental-${RELEASE_TAG#v}.exe"
+          test -s "dist/Estudio-Documental-${RELEASE_TAG#v}-Setup.exe"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/*
           else
             gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" \
-              --title "Estudio Documental ${RELEASE_TAG#v}" --generate-notes
+              --title "Estudio Documental ${RELEASE_TAG#v}" --generate-notes \
+              --notes "Instalador oficial de Windows: [Descargar Setup.exe](https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/Estudio-Documental-${RELEASE_TAG#v}-Setup.exe). Instalación silenciosa, accesos directos, arranque y desinstalación verificados en Windows con JDK 21."
           fi
