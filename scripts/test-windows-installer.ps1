@@ -90,6 +90,12 @@ $result = [ordered]@{ version = $Version; installerBytes = $file.Length; install
     shortcutsVerified = $false; launchVerified = $false; applicationExitCode = $null;
     uninstallExitCode = $null; uninstallVerified = $false }
 $process = $null
+$windowProcess = $null
+function Get-InstalledProcesses {
+    @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installedDirectory + '\', [StringComparison]::OrdinalIgnoreCase)
+    })
+}
 $oldAppData = $env:APPDATA
 $env:APPDATA = Join-Path ([IO.Path]::GetTempPath()) ('ed-installed-smoke-' + [guid]::NewGuid())
 try {
@@ -113,29 +119,40 @@ try {
     do {
         Start-Sleep -Milliseconds 500
         $process.Refresh()
-        if ($process.HasExited) { throw "La aplicación terminó durante el arranque: $($process.ExitCode)." }
-        $windows = @([InstallerTestWindows]::Visible($process.Id))
+        $installedProcesses = @(Get-InstalledProcesses)
+        if ($installedProcesses.Count -eq 0) { throw 'La aplicación terminó durante el arranque.' }
+        $windows = @($installedProcesses | ForEach-Object {
+            $ownerId = $_.ProcessId
+            foreach ($window in [InstallerTestWindows]::Visible($ownerId)) {
+                [pscustomobject]@{ ProcessId = $ownerId; Title = $window.Title; ClassName = $window.ClassName }
+            }
+        })
         if (@($windows | Where-Object { $_.ClassName -eq '#32770' -or $_.Title -match '(?i)error|exception|failed' }).Count -gt 0) {
             throw 'Se detectó una ventana de error al arrancar el ejecutable instalado.'
         }
-        $ready = @($windows | Where-Object { $_.Title -eq 'Estudio Documental' }).Count -gt 0
+        $mainWindows = @($windows | Where-Object { $_.Title -eq 'Estudio Documental' })
+        $ready = $mainWindows.Count -gt 0
+        if ($ready) { $windowProcess = Get-Process -Id $mainWindows[0].ProcessId }
     } while (-not $ready -and [DateTime]::UtcNow -lt $deadline)
+    $installedProcesses | Select-Object ProcessId, ParentProcessId, ExecutablePath | ConvertTo-Json | Set-Content (Join-Path $logs 'processes.json') -Encoding utf8
+    $windows | ConvertTo-Json | Set-Content (Join-Path $logs 'windows.json') -Encoding utf8
     if (-not $ready) { throw 'No apareció la ventana principal de JavaFX.' }
     Start-Sleep -Seconds 8
-    $process.Refresh()
-    if ($process.HasExited -or -not $process.Responding) { throw 'La aplicación instalada no sigue respondiendo.' }
-    if (@([InstallerTestWindows]::Visible($process.Id) | Where-Object { $_.ClassName -eq '#32770' -or $_.Title -match '(?i)error|exception|failed' }).Count -gt 0) {
+    $windowProcess.Refresh()
+    if ($windowProcess.HasExited -or -not $windowProcess.Responding) { throw 'La aplicación instalada no sigue respondiendo.' }
+    if (@([InstallerTestWindows]::Visible($windowProcess.Id) | Where-Object { $_.ClassName -eq '#32770' -or $_.Title -match '(?i)error|exception|failed' }).Count -gt 0) {
         throw 'La aplicación mostró una ventana de error.'
     }
     python -c "import os,sqlite3,pathlib; p=pathlib.Path(os.environ['APPDATA'])/'DocumentStudio'/'studio.db'; c=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True); assert c.execute('SELECT COUNT(*) FROM variable_definition').fetchone()[0]==48; assert c.execute('SELECT COUNT(*) FROM api_credential').fetchone()[0]==0"
     if ($LASTEXITCODE -ne 0) { throw 'La aplicación instalada no inicializó sus datos locales correctamente.' }
     $result.launchVerified = $true
-    if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000)) { throw 'La aplicación no cerró limpiamente.' }
+    if (-not $windowProcess.CloseMainWindow() -or -not $windowProcess.WaitForExit(15000)) { throw 'La aplicación no cerró limpiamente.' }
+    if (-not $process.WaitForExit(15000)) { throw 'El lanzador no terminó tras cerrar la aplicación.' }
     $result.applicationExitCode = $process.ExitCode
     if ($process.ExitCode -ne 0) { throw "El cierre devolvió: $($process.ExitCode)." }
 } finally {
     try {
-        if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+        Get-InstalledProcesses | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         $entries = @(Find-TestInstallation)
         if ($entries.Count -gt 1) { throw 'Se encontró más de una instalación de prueba.' }
         if ($entries.Count -eq 1) {
