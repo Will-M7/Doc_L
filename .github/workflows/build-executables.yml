@@ -156,7 +156,7 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/*
           else
-            gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" \
+            gh release create "$RELEASE_TAG" dist/* --verify-tag \
               --title "Estudio Documental ${RELEASE_TAG#v}" --generate-notes \
               --notes "Instalador oficial de Windows: [Descargar Setup.exe](https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/Estudio-Documental-${RELEASE_TAG#v}-Setup.exe). Instalación silenciosa, accesos directos, arranque y desinstalación verificados en Windows con JDK 21."
           fi
