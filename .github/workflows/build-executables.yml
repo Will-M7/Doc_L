@@ -139,6 +139,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          pattern: '*-executable*'
       - name: Create release or append assets without replacing existing files
         env:
           GH_TOKEN: ${{ github.token }}
