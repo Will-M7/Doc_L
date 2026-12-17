@@ -9,7 +9,7 @@ on:
         description: Nueva versión que coincide con pom.xml
         required: true
         type: string
-        default: v1.3.0
+        default: v1.3.1
       publish:
         description: Publicar Release (desactivar para validar antes de crear el tag)
         required: true
@@ -105,7 +105,9 @@ jobs:
       - name: Test on Linux
         run: xvfb-run -a -s '-screen 0 1440x920x24' ./mvnw clean test
       - name: Build Linux image
-        run: bash scripts/package-linux.sh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: bash scripts/package-linux.sh "${RELEASE_TAG#v}"
       - name: Smoke test packaged Linux launcher
         run: |
           launcher=$(find target -path '*/app/EstudioDocumental/bin/EstudioDocumental' -print -quit)

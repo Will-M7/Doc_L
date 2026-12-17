@@ -34,7 +34,7 @@ public final class MCContactReuse {
         String MCname=MCcompany?MCfields.getOrDefault("razon_social",""):MCfields.getOrDefault("nombres","");
         if(MCname.isBlank())MCname=MCfields.getOrDefault(MCcompany?"nombre_o_razon_social":"nombre_completo","");
         String MCfamily=(MCfields.getOrDefault("apellido_paterno","")+" "+MCfields.getOrDefault("apellido_materno","")).trim();if(MCfamily.isBlank())MCfamily=MCfields.getOrDefault("apellidos","");
-        String MCaddress=MCprefer(MCfields.get("direccion_completa"),MCfields.getOrDefault("direccion",""));
+        String MCaddress=MCdisplayAddress(MCfields);
         String MCreps=MCfields.entrySet().stream().filter(MCe->MCe.getKey().toLowerCase(Locale.ROOT).contains("representante"))
                 .map(Map.Entry::getValue).filter(MCv->MCv!=null&&!MCv.isBlank()).distinct().collect(java.util.stream.Collectors.joining("; "));
         return new MCContact(0,MCcompany?"Empresa":"Persona",MCname,MCcompany?"":MCfamily,MCresult.MCservice(),MCresult.MCidentifier().trim(),MCaddress,MCreps,MCJSON.writeValueAsString(MCfields));
@@ -52,7 +52,11 @@ public final class MCContactReuse {
             MCputNonEmpty(MCvalues,"apellidos",MCcontact.MCfamily());
             MCApiFieldCatalog.MCnormalizePersonName(MCvalues);
         }
-        MCputNonEmpty(MCvalues,"direccion",MCcontact.MCaddress());MCputNonEmpty(MCvalues,"direccion_completa",MCcontact.MCaddress());
+        // El domicilio base solo sirve de respaldo para contactos sin direcciones desglosadas.
+        if(MCvalues.getOrDefault("direccion","").isBlank() && MCvalues.getOrDefault("direccion_completa","").isBlank()){
+            MCputNonEmpty(MCvalues,"direccion",MCcontact.MCaddress());
+            MCputNonEmpty(MCvalues,"direccion_completa",MCcontact.MCaddress());
+        }
         MCputNonEmpty(MCvalues,"representantes",MCcontact.MCrepresentatives());
         return MCvalues;
     }
@@ -89,11 +93,13 @@ public final class MCContactReuse {
                 Map<String,String> MCextras=new LinkedHashMap<>();String MCperson=MCDocumentEngine.MCpersonaKey(MCgroup.get(0).MCvariableKey());MCvalues.forEach((MCkey,MCvalue)->{if(MCDocumentEngine.MCpersonaKey(MCkey).equals(MCperson))MCextras.put(MCDocumentEngine.MCbaseKey(MCkey),MCvalue);});
                 for(MCContactBinding MCb:MCgroup){String MCvalue=MCvalues.getOrDefault(MCb.MCvariableKey(),"").trim();if(!MCvalue.isBlank()){
                     MCextras.put(MCDocumentEngine.MCbaseKey(MCb.MCvariableKey()),MCvalue);
+                    if("address".equals(MCb.MCfield()) && (MCfields.containsKey("direccion") || MCfields.containsKey("direccion_completa")))continue;
                     String MCcanonical=switch(MCb.MCfield()){case "number"->"numero";case "given"->"Empresa".equals(MCkind)?"razon_social":"nombres";case "family"->"apellidos";case "address"->"direccion";case "representatives"->"representantes";default->MCb.MCfield().startsWith("extra:")?MCDocumentEngine.MCbaseKey(MCb.MCvariableKey()):MCb.MCfield();};
                     MCextras.put(MCcanonical,MCvalue);
                 }}
                 String MCfamily=MCfields.getOrDefault("family",(MCfields.getOrDefault("apellido_paterno","")+" "+MCfields.getOrDefault("apellido_materno","")).trim());
-                MCContact MCincoming=new MCContact(0,MCkind,MCname,MCfamily,MCdocType,MCnumber,MCfields.getOrDefault("address",""),MCfields.getOrDefault("representatives",""),MCJSON.writeValueAsString(MCextras));
+                String MCaddress=MCfields.getOrDefault("address",MCdisplayAddress(MCfields));
+                MCContact MCincoming=new MCContact(0,MCkind,MCname,MCfamily,MCdocType,MCnumber,MCaddress,MCfields.getOrDefault("representatives",""),MCJSON.writeValueAsString(MCextras));
                 MCContact MCexisting=MCdata.MCmatchingContact(MCincoming);
                 if(MCexisting==null){MCdata.MCupsertContact(MCincoming);MCcreated++;continue;}
                 boolean MCfullNameOnly=!MCfields.containsKey("given")&&MCfields.containsKey("nombre_completo")&&!MCfields.containsKey("family")&&!MCfields.containsKey("apellido_paterno")&&!MCfields.containsKey("apellido_materno");
@@ -150,7 +156,7 @@ public final class MCContactReuse {
             String MCgroup=MCcandidates.iterator().next();String MCsource=MCsources.keySet().stream().filter(MCk->MCsources.get(MCk).equals(MCgroup)).findFirst().orElseThrow();String MCservice=MCservices.get(MCsource);
             String MCcanonical=MCbinding==null?null:MCApiFieldCatalog.MCcanonical(MCservice,MCbinding.MCpath());
             String MCfield=MCcanonical==null?MCmanualField(MCv):switch(MCcanonical){
-                case "nombres","razon_social"->"given";case "apellidos"->"family";case "direccion","direccion_completa"->"address";case "representantes"->"representatives";case "numero"->"number";default->MCcanonical;
+                case "nombres","razon_social"->"given";case "apellidos"->"family";case "representantes"->"representatives";case "numero"->"number";default->MCcanonical;
             };
             boolean MCduplicate=false;for(MCContactBinding MCb:MCresult)if(MCb.MCgroupKey().equals(MCgroup)&&MCb.MCfield().equals(MCfield))MCduplicate=true;
             if(MCfield==null||MCduplicate)MCfield="extra:"+MCv.MCkey();
@@ -168,6 +174,8 @@ public final class MCContactReuse {
         return Normalizer.normalize(MCvariable.MCkey()+" "+MCvariable.MClabel(),Normalizer.Form.NFD).replaceAll("\\p{M}","").replaceAll("([a-z])([A-Z])","$1 $2").toLowerCase(Locale.ROOT).replace('_',' ');
     }
     private static String MCmanualField(MCVariable MCv){
+        String MCkey=MCStudioData.MCvariableKey(MCv.MCkey());
+        if("direccion".equals(MCkey)||"direccion_completa".equals(MCkey))return MCkey;
         String MCtext=MCnormalizedName(MCv);
         if("Domicilio".equals(MCv.MCtype())||MCtext.matches(".*\\b(direccion|domicilio)\\b.*"))return "address";
         if(MCtext.matches(".*\\b(representantes?)\\b.*"))return "representatives";
@@ -184,5 +192,8 @@ public final class MCContactReuse {
         if("DNI".equalsIgnoreCase(MCtype))return MCnumber.matches("\\d{8}");
         return MCnumber.matches("[A-Za-z0-9-]{4,30}");
     }
-    private static String MCprefer(String MCnewer,String MColder){return MCnewer==null||MCnewer.isBlank()?MColder:MCnewer;}
+    private static String MCdisplayAddress(Map<String,String> MCfields){
+        String MCfull=MCfields.getOrDefault("direccion_completa","");
+        return MCfull.isBlank()?MCfields.getOrDefault("direccion",""):MCfull;
+    }
 }

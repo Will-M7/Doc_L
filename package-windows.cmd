@@ -16,7 +16,7 @@ if not "%JPACKAGE_MAJOR%"=="21" (
   exit /b 1
 )
 
-set "APP_VERSION=1.3.0"
+set "APP_VERSION=1.3.1"
 if not "%~1"=="" set "APP_VERSION=%~1"
 set "PACKAGE_WORK=%CD%\target\windows-package-%RANDOM%-%RANDOM%"
 set "PACKAGE_INPUT=%PACKAGE_WORK%\input"

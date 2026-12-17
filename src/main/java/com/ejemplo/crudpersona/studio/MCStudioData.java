@@ -369,7 +369,13 @@ public final class MCStudioData {
         String MCnormalizedKey=MCvariableKey(MCkey);
         try{var MCextras=MCJSON.readTree(MCcontact.MCextrasJson());if(MCextras!=null){var MCfields=MCextras.fields();while(MCfields.hasNext()){var MCfield=MCfields.next();if(MCvariableKey(MCfield.getKey()).equals(MCnormalizedKey)&&MCfield.getValue().isValueNode())return MCfield.getValue().asText("");}}}catch(Exception MCe){throw new SQLException("Datos adicionales inválidos.",MCe);}
         if(MCpersonVariable(MCkey))return MCcontactName(MCcontact);
-        return switch(MCnormalizedKey){case "dni","ruc","documento","number"->MCcontact.MCnumber();case "direccion","domicilio","address"->MCcontact.MCaddress();case "apellidos","family"->MCcontact.MCfamily();default->"";};
+        return switch(MCnormalizedKey){
+            case "dni","ruc","documento","number"->MCcontact.MCnumber();
+            case "direccion"->MCContactReuse.MCapiValues(MCcontact).getOrDefault("direccion","");
+            case "domicilio","address"->MCcontact.MCaddress();
+            case "apellidos","family"->MCcontact.MCfamily();
+            default->"";
+        };
     }
     public void MCrememberPair(String MCsourceKey,String MCsourceValue,String MCtargetKey,String MCtargetValue,boolean MCbidirectional)throws SQLException{
         MCchanges.write("suggestions", () -> { MCrememberPairWrite(MCsourceKey,MCsourceValue,MCtargetKey,MCtargetValue,MCbidirectional); return null; });

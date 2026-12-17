@@ -4,6 +4,8 @@ import atlantafx.base.theme.PrimerDark;
 import atlantafx.base.theme.PrimerLight;
 import com.ejemplo.crudpersona.studio.MCDocumentStore.*;
 import com.ejemplo.crudpersona.studio.MCStudioData.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.Scene;
@@ -15,6 +17,9 @@ import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -34,6 +39,108 @@ class MCTemplateCatalogUiTest {
         Platform.startup(()->{Platform.setImplicitExit(false);Application.setUserAgentStylesheet(new PrimerLight().getUserAgentStylesheet());});
     }
     @AfterAll static void MCstopToolkit(){Platform.exit();}
+
+    @ParameterizedTest @ValueSource(strings = {"DNI", "RUC"})
+    void savingClientNotesPreservesBothAddresses(String service) throws Exception {
+        var store = new MCDocumentStore(MCtemp);
+        var data = new MCStudioData(MCtemp);
+        var json = new ObjectMapper();
+        String kind = service.equals("DNI") ? "Persona" : "Empresa";
+        String number = service.equals("DNI") ? MCAddressApiMappingTest.DNI : "0".repeat(11);
+        var extras = json.createObjectNode().put("direccion", MCAddressApiMappingTest.SHORT)
+                .put("direccion_completa", MCAddressApiMappingTest.FULL).put("notas", "Original");
+        var original = data.MCsaveContact(new MCContact(0, kind, "PRUEBA", "", service, number,
+                MCAddressApiMappingTest.FULL, "", extras.toString()));
+        MCfx(() -> {
+            var stage = new Stage();
+            try {
+                var window = new MCStudioWindow(stage, store);
+                stage.setScene(MCscene(window));
+                MCinvoke(window, "MCshowContacts");
+                ListView<MCContact> clients = MCvalue(window, "MCcontactList");
+                clients.getSelectionModel().select(original);
+                ((Button) MCvalue(window, "MCclientDetailsToggle")).fire();
+                BorderPane details = MCvalue(window, "MCclientDetailsPane");
+                TextArea editor = MCvalue(window, "MCcontactExtras");
+                var loaded = (ObjectNode) json.readTree(editor.getText());
+                assertThat(loaded).isEqualTo(extras);
+                editor.setText(loaded.put("notas", "Actualizada").toString());
+                details.lookupAll(".button").stream().filter(Button.class::isInstance).map(Button.class::cast)
+                        .filter(button -> "Guardar cliente".equals(button.getText())).findFirst().orElseThrow().fire();
+                return null;
+            } finally {
+                stage.close();
+            }
+        });
+        var saved = new MCStudioData(MCtemp).MCmatchingContact(kind, service, number);
+        assertThat(saved.MCid()).isEqualTo(original.MCid());
+        assertThat(saved.MCaddress()).isEqualTo(MCAddressApiMappingTest.FULL);
+        assertThat(json.readTree(saved.MCextrasJson())).isEqualTo(extras.put("notas", "Actualizada"));
+        assertThat(MCContactReuse.MCapiValues(saved)).containsEntry("direccion", MCAddressApiMappingTest.SHORT)
+                .containsEntry("direccion_completa", MCAddressApiMappingTest.FULL);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Factiliza, DNI", "APIsPERU, DNI", "Factiliza, RUC", "APIsPERU, RUC"})
+    void keepsBothAddressesOnFirstLookupAndLocalReuse(String provider, String service) throws Exception {
+        var store = new MCDocumentStore(MCtemp);
+        boolean company = service.equals("RUC");
+        String source = company ? "ruc" : "dni";
+        String number = company ? "0".repeat(11) : MCAddressApiMappingTest.DNI;
+        String streetKey = company ? "ruc_direccion" : "direccion";
+        String fullKey = company ? "ruc_direccion_completa" : "direccion_completa";
+        var template = MCtemplate(store, "Domicilio", "{{%s}} {{%s}} {{%s}}".formatted(source, streetKey, fullKey));
+        store.MCsetTemplateGroups(template.MCid(), List.of(store.MCsaveGroup(0, "Cartas").MCid()));
+        int position = 0;
+        for (String key : List.of(source, streetKey, fullKey)) {
+            var def = store.MCdefinitions().stream().filter(d -> d.MCkey().equals(key)).findFirst().orElseThrow();
+            store.MCbindDefinition(template.MCid(), def.MCid(), false, ++position);
+        }
+        var router = MCAddressApiMappingTest.fixtureRouter(MCtemp, provider, Map.of(
+                "direccion", MCAddressApiMappingTest.SHORT, "direccion_completa", MCAddressApiMappingTest.FULL));
+        var window = MCfx(() -> {
+            var stage = new Stage();
+            var created = new MCStudioWindow(stage, store, router);
+            stage.setScene(MCscene(created));
+            return created;
+        });
+        try {
+            var completed = new CompletableFuture<Void>();
+            MCfx(() -> {
+                MCinvoke(window, "MCshowGenerator");
+                ComboBox<MCTemplate> templates = MCvalue(window, "MCgenerateTemplate");
+                templates.getSelectionModel().selectFirst();
+                MCinvoke(window, "MCbuildDynamicForm");
+                Label status = MCvalue(window, "MCstatus");
+                status.textProperty().addListener((observable, old, text) -> {
+                    if (text.startsWith("Respondió " + provider)) completed.complete(null);
+                });
+                Map<String,Control> fields = MCvalue(window, "MCinputs");
+                ((TextField) fields.get(source)).setText(number);
+                return null;
+            });
+            completed.get(20, TimeUnit.SECONDS);
+            MCfx(() -> {
+                Map<String,Control> fields = MCvalue(window, "MCinputs");
+                var identifier = (TextField) fields.get(source);
+                var street = (TextField) fields.get(streetKey);
+                var full = (TextField) fields.get(fullKey);
+                assertThat(street.getText()).isEqualTo(MCAddressApiMappingTest.SHORT);
+                assertThat(full.getText()).isEqualTo(MCAddressApiMappingTest.FULL);
+                identifier.clear();
+                street.clear();
+                full.clear();
+                identifier.setText(number);
+                assertThat(((Label) MCvalue(window, "MCstatus")).getText()).isEqualTo("Datos cargados desde Clientes locales");
+                assertThat(street.getText()).isEqualTo(MCAddressApiMappingTest.SHORT);
+                assertThat(full.getText()).isEqualTo(MCAddressApiMappingTest.FULL);
+                return null;
+            });
+            assertThat(new MCApiCredentialStore(MCtemp).MCcredentials().get(0).MCrequests()).isOne();
+        } finally {
+            MCfx(() -> { ((Stage) MCvalue(window, "MCstage")).close(); return null; });
+        }
+    }
 
     @Test void MClibraryAlwaysShowsAllTemplatesAndHighlightsOnlyMembersOfTheSelectedRealGroup()throws Exception{
         MCDocumentStore MCstore=new MCDocumentStore(MCtemp, false);MCTemplate MCfirst=MCtemplate(MCstore,"Solicitud","Plantilla"),MCsecond=MCtemplate(MCstore,"Carta","Plantilla"),MCunassigned=MCtemplate(MCstore,"Libre","Plantilla");
